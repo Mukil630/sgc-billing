@@ -732,6 +732,47 @@ ipcMain.handle('generate-month-end-auditor-pdf', async (_, payload = {}) => {
   }
 });
 
+// ── AI HANDWRITTEN NOTE & CHALLAN SCANNER ─────────────────────────────────────
+const { scanHandwrittenBillImage } = require('./ai_challan_scanner.js');
+
+ipcMain.handle('scan-handwritten-bill', async (_, payload) => {
+  try {
+    const comp = store.get('sgc-company-profile', null);
+    const customers = store.get('sgc-customers', []);
+    const res = await scanHandwrittenBillImage({
+      ...payload,
+      knownCustomers: payload?.knownCustomers || customers,
+      companyName: comp?.name || 'Sri Ganapathi Colours'
+    });
+    return res;
+  } catch (err) {
+    console.error('scan-handwritten-bill IPC error:', err);
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle('open-image-dialog', async () => {
+  try {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Handwritten Note or Bill Photo',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'heic', 'bmp'] }
+      ]
+    });
+    if (canceled || !filePaths || filePaths.length === 0) return { canceled: true };
+    const filePath = filePaths[0];
+    const fileBuffer = fs.readFileSync(filePath);
+    const base64Data = fileBuffer.toString('base64');
+    const ext = path.extname(filePath).toLowerCase();
+    const mimeType = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+    return { canceled: false, filePath, base64Data, mimeType, fileName: path.basename(filePath) };
+  } catch (err) {
+    console.error('open-image-dialog error:', err);
+    return { canceled: true, error: err.message };
+  }
+});
+
 // ── AUTONOMOUS BACKGROUND SYNC DAEMON ──────────────────────────────────────────
 async function runAutonomousBackgroundSync() {
   try {
