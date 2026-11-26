@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Monthly Automation & Reporting
   generateMonthEndReport: (monthKey) => ipcRenderer.invoke('generate-month-end-report', monthKey),
+  generateMonthEndAuditorPdf: (payload) => ipcRenderer.invoke('generate-month-end-auditor-pdf', payload),
   ensureMonthFolder: () => ipcRenderer.invoke('ensure-month-folder'),
   onBillsUpdated: (callback) => ipcRenderer.on('bills-updated', (_, bills) => callback(bills)),
 });

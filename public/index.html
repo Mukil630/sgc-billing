@@ -126,6 +126,7 @@ const api = window.electronAPI || {
     }
     return { success: false, error: 'Popup blocked' };
   },
+  generateMonthEndAuditorPdf: async () => ({ success: true, message: 'Auditor PDF generated in desktop app' }),
   organizeDriveBills: async () => ({ success: true, report: { total: 0, moved: 0, alreadyInPlace: 0 } }),
   exportFile: async ({ defaultName, content, extension }) => {
     const blob = new Blob([content], { type: extension === 'json' ? 'application/json' : 'text/csv;charset=utf-8;' });
@@ -1068,6 +1069,60 @@ function MonthEndModal({ bills, company, onClose }) {
 
   const [selectedMonth, setSelectedMonth] = useState(availableMonths[0] || getMonthKey());
   const [downloadMsg, setDownloadMsg] = useState('');
+  const [auditorLoading, setAuditorLoading] = useState(false);
+  const [auditorStatus, setAuditorStatus] = useState(null);
+
+  const handleGenerateAuditorPdf = async (targetAction) => {
+    if (monthBills.length === 0) {
+      alert(`No bills found for ${monthName}.`);
+      return;
+    }
+    setAuditorLoading(true);
+    setAuditorStatus({
+      type: 'info',
+      text: targetAction === 'telegram'
+        ? '📑 Compiling single Auditor PDF & dispatching to Telegram...'
+        : '📑 Generating consolidated Auditor PDF Book...'
+    });
+
+    try {
+      const res = await api.generateMonthEndAuditorPdf({
+        monthKey: selectedMonth,
+        action: targetAction === 'save' ? 'save_dialog' : 'all',
+        notifyTelegram: targetAction === 'telegram' || targetAction === 'all'
+      });
+
+      if (res && res.success) {
+        let msg = `✅ Auditor Book compiled (${res.totalBills} bills in 1 PDF)!`;
+        if (res.telegramSent) {
+          msg += ' 📲 Sent directly to your Telegram!';
+        }
+        if (res.driveUrl) {
+          msg += ' ☁ Backed up to Drive Vault.';
+        }
+        setAuditorStatus({
+          type: 'success',
+          text: msg,
+          driveUrl: res.driveUrl,
+          filePath: res.filePath
+        });
+      } else if (res && res.canceled) {
+        setAuditorStatus(null);
+      } else {
+        setAuditorStatus({
+          type: 'error',
+          text: `❌ Error: ${res?.error || 'Failed to generate Auditor PDF'}`
+        });
+      }
+    } catch (err) {
+      setAuditorStatus({
+        type: 'error',
+        text: `❌ Error: ${err.message}`
+      });
+    } finally {
+      setAuditorLoading(false);
+    }
+  };
 
   const monthBills = bills.filter(b => b.date && b.date.startsWith(selectedMonth));
   const totalTurnover = monthBills.reduce((s, b) => s + Number(b.netAmount || 0), 0);
@@ -1231,6 +1286,99 @@ ${Object.values(customerMap).map(c => `• ${c.name} | ${c.count} Bill(s) | Tota
           </table>
         </div>
 
+        {/* Consolidated Auditor PDF Book Section */}
+        <div style={{ background:'linear-gradient(135deg, rgba(30, 58, 138, 0.3) 0%, rgba(15, 23, 42, 0.7) 100%)', border:'1px solid #3b82f6', borderRadius:14, padding:18, marginBottom:22, boxShadow:'0 8px 24px rgba(37,99,235,0.15)' }}>
+          <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', flexWrap:'wrap', gap:14 }}>
+            <div style={{ flex:'1 1 380px' }}>
+              <div style={{ display:'flex', alignItems:'center', gap:8 }}>
+                <span style={{ fontSize:20 }}>📑</span>
+                <span style={{ fontSize:15, fontWeight:800, color:'#fff', letterSpacing:0.5 }}>Consolidated Month-End Auditor Book (Single PDF)</span>
+                <span style={{ background:'linear-gradient(135deg, #2563eb, #38bdf8)', color:'#fff', fontSize:10, fontWeight:800, padding:'2px 8px', borderRadius:12 }}>AUDITOR READY</span>
+              </div>
+              <div style={{ fontSize:12, color:C.textMuted, marginTop:6, lineHeight:1.4 }}>
+                Merges the comprehensive Sales Register Index (Taxable Coolie charges, CGST 2.5%, SGST 2.5%, Net Turnover) + all {monthBills.length} sequentially signed GST invoices for {monthName} into one single PDF for your auditor / CA.
+              </div>
+            </div>
+            <div style={{ display:'flex', gap:10, flexWrap:'wrap' }}>
+              <button
+                style={{
+                  ...S.btn('primary'),
+                  background: auditorLoading ? '#334155' : 'linear-gradient(135deg, #1d4ed8 0%, #2563eb 100%)',
+                  border: '1px solid #60a5fa',
+                  padding: '10px 18px',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  cursor: auditorLoading || monthBills.length === 0 ? 'not-allowed' : 'pointer',
+                  opacity: monthBills.length === 0 ? 0.6 : 1
+                }}
+                disabled={auditorLoading || monthBills.length === 0}
+                onClick={() => handleGenerateAuditorPdf('save')}
+                title="Save single consolidated PDF to computer"
+              >
+                <span>💾</span> {auditorLoading ? 'Generating...' : 'Save Auditor PDF'}
+              </button>
+              <button
+                style={{
+                  ...S.btn('drive'),
+                  background: auditorLoading ? '#334155' : 'linear-gradient(135deg, #0284c7 0%, #0ea5e9 100%)',
+                  border: '1px solid #38bdf8',
+                  padding: '10px 18px',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  cursor: auditorLoading || monthBills.length === 0 ? 'not-allowed' : 'pointer',
+                  opacity: monthBills.length === 0 ? 0.6 : 1
+                }}
+                disabled={auditorLoading || monthBills.length === 0}
+                onClick={() => handleGenerateAuditorPdf('telegram')}
+                title="Generate single PDF, upload to Drive, and send document to Mukil on Telegram"
+              >
+                <span>📲</span> {auditorLoading ? 'Processing...' : 'Send to Telegram'}
+              </button>
+            </div>
+          </div>
+
+          {/* Status Alert Banner */}
+          {auditorStatus && (
+            <div style={{
+              marginTop: 14,
+              padding: '10px 14px',
+              background: auditorStatus.type === 'error' ? 'rgba(239, 68, 68, 0.15)' : (auditorStatus.type === 'info' ? 'rgba(59, 130, 246, 0.15)' : 'rgba(34, 197, 94, 0.15)'),
+              border: `1px solid ${auditorStatus.type === 'error' ? '#ef4444' : (auditorStatus.type === 'info' ? '#3b82f6' : '#22c55e')}`,
+              borderRadius: 8,
+              fontSize: 12,
+              color: '#fff',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 8
+            }}>
+              <div style={{ fontWeight: 600 }}>{auditorStatus.text}</div>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                {auditorStatus.driveUrl && (
+                  <button
+                    onClick={() => api.openExternal(auditorStatus.driveUrl)}
+                    style={{ background: 'none', border: 'none', color: '#60a5fa', textDecoration: 'underline', fontWeight: 700, fontSize: 11.5, cursor: 'pointer', padding: 0 }}
+                  >
+                    View in Google Drive ↗
+                  </button>
+                )}
+                {auditorStatus.filePath && (
+                  <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                    📁 Saved to Documents
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Action Buttons */}
         <div style={{ display:'flex', gap:10, justifyContent:'flex-end', alignItems:'center', borderTop:'1px solid rgba(255,255,255,0.08)', paddingTop:16 }}>
           {downloadMsg && <span style={{ fontSize:12, color:C.green, fontWeight:700, marginRight:'auto' }}>{downloadMsg}</span>}
@@ -1250,10 +1398,330 @@ ${Object.values(customerMap).map(c => `• ${c.name} | ${c.count} Bill(s) | Tota
   );
 }
 
+// ── BILL SEQUENCE & ORDER RE-SYNC MODAL ───────────────────────────────────────
+function BillSequenceModal({ bills, setBills, company, driveConnected, onClose }) {
+  const [startNo, setStartNo] = useState(() => {
+    if (!bills || bills.length === 0) return 1;
+    const minNo = Math.min(...bills.map(b => Number(b.billNo) || 0).filter(n => n > 0));
+    return isFinite(minNo) && minNo > 0 ? minNo : 260;
+  });
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [statusMsg, setStatusMsg] = useState(null);
+  const [syncDriveChecked, setSyncDriveChecked] = useState(true);
+
+  // Diagnostics:
+  const sortedByDate = useMemo(() => {
+    return [...bills].sort((a, b) => {
+      const cmpDate = (a.date || '').localeCompare(b.date || '');
+      if (cmpDate !== 0) return cmpDate;
+      return (Number(a.billNo) || 0) - (Number(b.billNo) || 0);
+    });
+  }, [bills]);
+
+  const sortedNos = useMemo(() => {
+    return [...bills].map(b => Number(b.billNo)).filter(n => !isNaN(n) && n > 0).sort((a,b)=>a-b);
+  }, [bills]);
+
+  const sequenceGaps = useMemo(() => {
+    const gaps = [];
+    for (let i = 0; i < sortedNos.length - 1; i++) {
+      if (sortedNos[i+1] - sortedNos[i] > 1) {
+        for (let g = sortedNos[i] + 1; g < sortedNos[i+1]; g++) {
+          gaps.push(g);
+        }
+      }
+    }
+    return gaps;
+  }, [sortedNos]);
+
+  // Projected consecutive bills
+  const projectedBills = useMemo(() => {
+    const base = Number(startNo) || 1;
+    return sortedByDate.map((b, idx) => {
+      const newNo = base + idx;
+      const isChanged = Number(b.billNo) !== newNo;
+      return {
+        ...b,
+        newBillNo: newNo,
+        isChanged
+      };
+    });
+  }, [sortedByDate, startNo]);
+
+  const totalChanges = projectedBills.filter(b => b.isChanged).length;
+  const nextProjectedNo = projectedBills.length > 0 ? (Number(startNo) || 1) + projectedBills.length : 1;
+  const currentMaxNo = bills.length > 0 ? Math.max(...bills.map(b => Number(b.billNo) || 0)) : 0;
+
+  // Action 1: Sort order only (keeps existing bill numbers)
+  const handleSortOnly = async () => {
+    setIsProcessing(true);
+    setStatusMsg({ type: 'info', text: 'Re-ordering bills chronologically...' });
+    try {
+      const sorted = [...bills].sort((a, b) => {
+        const cmpDate = (a.date || '').localeCompare(b.date || '');
+        if (cmpDate !== 0) return cmpDate;
+        return (Number(a.billNo) || 0) - (Number(b.billNo) || 0);
+      });
+      setBills(sorted);
+      await api.storeSet('sgc-bills', sorted);
+      setStatusMsg({ type: 'success', text: '✅ Bills re-ordered chronologically! All tables, GST radars and reports are now aligned.' });
+    } catch (err) {
+      setStatusMsg({ type: 'error', text: `❌ Failed: ${err.message}` });
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  // Action 2: Apply consecutive re-sequencing and auto-update Drive
+  const handleApplyResequence = async () => {
+    if (!confirm(`Re-sequence ${projectedBills.length} bills consecutively starting from #${startNo}?\n\n${totalChanges} bills will be re-numbered and updated${syncDriveChecked && driveConnected ? ' in Google Drive vaults' : ''}.`)) {
+      return;
+    }
+    setIsProcessing(true);
+    setStatusMsg({ type: 'info', text: 'Updating bill numbers locally...' });
+
+    try {
+      const updatedList = [];
+      for (let i = 0; i < projectedBills.length; i++) {
+        const item = projectedBills[i];
+        const oldNo = Number(item.billNo);
+        const newNo = Number(item.newBillNo);
+        const updatedBill = {
+          ...item,
+          billNo: newNo,
+          oldBillNo: oldNo,
+          updatedAt: new Date().toISOString()
+        };
+        delete updatedBill.newBillNo;
+        delete updatedBill.isChanged;
+        updatedList.push(updatedBill);
+      }
+
+      setBills(updatedList);
+      await api.storeSet('sgc-bills', updatedList);
+
+      // If drive sync is enabled and drive is connected, sync updated bills to Drive
+      if (syncDriveChecked && driveConnected) {
+        let syncedCount = 0;
+        for (let i = 0; i < updatedList.length; i++) {
+          const b = updatedList[i];
+          const prevItem = projectedBills[i];
+          if (prevItem.isChanged || !b.driveUrl) {
+            setStatusMsg({ type: 'info', text: `Updating & renaming Bill #${b.billNo} (${b.customer}) in Google Drive (${syncedCount + 1}/${totalChanges})...` });
+            const htmlContent = generateBillHTML(b, company);
+            const driveRes = await api.saveAndUploadBill({
+              billData: { ...b, oldBillNo: prevItem.billNo },
+              htmlContent
+            });
+            if (driveRes && driveRes.success) {
+              b.driveUrl = driveRes.driveUrl;
+              b.driveFileId = driveRes.fileId;
+              b.vaultFiles = driveRes.vaultFiles;
+              b.monthFolder = driveRes.monthFolderName;
+              b.monthFolderId = driveRes.monthFolderId;
+              syncedCount++;
+            }
+          }
+        }
+        setBills([...updatedList]);
+        await api.storeSet('sgc-bills', updatedList);
+        setStatusMsg({ type: 'success', text: `✅ Successfully re-sequenced bills #${startNo} to #${nextProjectedNo - 1} and synced ${syncedCount} PDF(s) to Google Drive! Next bill will be #${nextProjectedNo}.` });
+      } else {
+        setStatusMsg({ type: 'success', text: `✅ Bills re-sequenced #${startNo} to #${nextProjectedNo - 1} locally! Next bill will be #${nextProjectedNo}.` });
+      }
+    } catch (err) {
+      setStatusMsg({ type: 'error', text: `❌ Error: ${err.message}` });
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  return (
+    <div style={S.modalOverlay} onClick={e=>{ if(e.target===e.currentTarget && !isProcessing) onClose(); }}>
+      <div className="fade-in" style={{ ...S.modalBox, maxWidth:860, maxHeight:'90vh', overflowY:'auto' }}>
+        
+        {/* Header */}
+        <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-start', borderBottom:'1px solid rgba(255,255,255,0.08)', paddingBottom:14, marginBottom:18 }}>
+          <div>
+            <div style={{ display:'flex', alignItems:'center', gap:8 }}>
+              <span style={{ fontSize:22 }}>⚡</span>
+              <span style={{ fontSize:18, fontWeight:800, color:C.gold }}>Bill Sequence & Order Re-Sync Manager</span>
+              <span style={{ background:'rgba(56,189,248,0.15)', color:'#38bdf8', fontSize:10, fontWeight:700, padding:'2px 8px', borderRadius:10 }}>AUTO-DRIVE SYNC</span>
+            </div>
+            <div style={{ fontSize:12, color:C.textMuted, marginTop:4 }}>
+              Auto-align bill numbering order, detect and bridge sequence gaps, and keep Google Drive filenames in 100% sync.
+            </div>
+          </div>
+          <button style={{ background:'none', border:'none', color:C.textMuted, fontSize:18, cursor:'pointer' }} onClick={onClose} disabled={isProcessing}>✕</button>
+        </div>
+
+        {/* Diagnostic Health Cards */}
+        <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit, minmax(200px, 1fr))', gap:12, marginBottom:18 }}>
+          <div style={{ background:'rgba(255,255,255,0.03)', border:'1px solid rgba(255,255,255,0.08)', borderRadius:10, padding:12 }}>
+            <div style={{ fontSize:10, textTransform:'uppercase', color:C.textMuted, fontWeight:700 }}>Total Invoices</div>
+            <div style={{ fontSize:18, fontWeight:800, color:'#fff', marginTop:2 }}>{bills.length} Bills</div>
+            <div style={{ fontSize:11, color:C.textMuted, marginTop:2 }}>Range: #{sortedNos[0] || '—'} to #{sortedNos[sortedNos.length-1] || '—'}</div>
+          </div>
+
+          <div style={{ background: sequenceGaps.length > 0 ? 'rgba(245,158,11,0.08)' : 'rgba(34,197,94,0.08)', border: `1px solid ${sequenceGaps.length > 0 ? 'rgba(245,158,11,0.3)' : 'rgba(34,197,94,0.3)'}`, borderRadius:10, padding:12 }}>
+            <div style={{ fontSize:10, textTransform:'uppercase', color: sequenceGaps.length > 0 ? C.orange : C.green, fontWeight:700 }}>Sequence Health</div>
+            <div style={{ fontSize:16, fontWeight:800, color: sequenceGaps.length > 0 ? C.orange : C.green, marginTop:2 }}>
+              {sequenceGaps.length > 0 ? `⚠️ ${sequenceGaps.length} Gap(s) Found` : '✅ 100% Continuous'}
+            </div>
+            <div style={{ fontSize:11, color:C.textMuted, marginTop:2 }}>
+              {sequenceGaps.length > 0 ? `Missing: #${sequenceGaps.join(', #')}` : 'No missing bill numbers'}
+            </div>
+          </div>
+
+          <div style={{ background:'rgba(56,189,248,0.08)', border:'1px solid rgba(56,189,248,0.3)', borderRadius:10, padding:12 }}>
+            <div style={{ fontSize:10, textTransform:'uppercase', color:'#38bdf8', fontWeight:700 }}>Next New Bill Number</div>
+            <div style={{ fontSize:18, fontWeight:800, color:'#38bdf8', marginTop:2 }}>#{currentMaxNo + 1}</div>
+            <div style={{ fontSize:11, color:C.textMuted, marginTop:2 }}>Auto-assigned for next bill</div>
+          </div>
+        </div>
+
+        {/* Status Message Banner */}
+        {statusMsg && (
+          <div style={{
+            padding:'10px 14px',
+            background: statusMsg.type === 'error' ? 'rgba(239, 68, 68, 0.15)' : (statusMsg.type === 'info' ? 'rgba(59, 130, 246, 0.15)' : 'rgba(34, 197, 94, 0.15)'),
+            border: `1px solid ${statusMsg.type === 'error' ? '#ef4444' : (statusMsg.type === 'info' ? '#3b82f6' : '#22c55e')}`,
+            borderRadius:8,
+            fontSize:12,
+            color:'#fff',
+            marginBottom:18
+          }}>
+            {statusMsg.text}
+          </div>
+        )}
+
+        {/* Action Panel 1: Chronological Order Sort Only */}
+        <div style={{ background:'rgba(255,255,255,0.02)', border:'1px solid rgba(255,255,255,0.08)', borderRadius:10, padding:16, marginBottom:16 }}>
+          <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', flexWrap:'wrap', gap:10 }}>
+            <div>
+              <div style={{ fontSize:13, fontWeight:800, color:'#fff' }}>⚡ Action 1: Re-Order Chronologically (Keep Existing Bill Numbers)</div>
+              <div style={{ fontSize:11.5, color:C.textMuted, marginTop:3 }}>
+                Sorts all bills in the database chronologically by Date. Preserves existing bill numbers (keeps #260, #261, #262, #264, #265, #266) while making all tables and GST radars strictly sequential.
+              </div>
+            </div>
+            <button
+              style={{ ...S.btn('primary'), padding:'8px 16px', fontSize:11.5, fontWeight:700, whiteSpace:'nowrap' }}
+              onClick={handleSortOnly}
+              disabled={isProcessing}
+            >
+              {isProcessing ? '⟳ Sorting...' : '✓ Align Chronological Order'}
+            </button>
+          </div>
+        </div>
+
+        {/* Action Panel 2: Consecutive Re-sequencing & Drive Sync */}
+        <div style={{ background:'linear-gradient(135deg, rgba(30, 58, 138, 0.25) 0%, rgba(15, 23, 42, 0.6) 100%)', border:'1px solid rgba(59,130,246,0.5)', borderRadius:12, padding:16, marginBottom:18 }}>
+          <div style={{ fontSize:14, fontWeight:800, color:'#fff', marginBottom:4 }}>
+            🚀 Action 2: Smart Consecutive Re-Sequencing (Close Gaps & Sync Drive)
+          </div>
+          <div style={{ fontSize:11.5, color:C.textMuted, marginBottom:14 }}>
+            Re-numbers bills consecutively without gaps (e.g. turns #264, #265, #266 into #263, #264, #265). Automatically renames and updates PDFs in Google Drive vaults!
+          </div>
+
+          <div style={{ display:'flex', alignItems:'center', gap:14, flexWrap:'wrap', marginBottom:14 }}>
+            <div>
+              <label style={{ fontSize:11, fontWeight:700, color:'#94a3b8', display:'block', marginBottom:4 }}>Starting Bill Number :</label>
+              <input
+                type="number"
+                style={{ ...S.input, width:110, padding:'6px 10px', fontSize:13, fontWeight:800, color:C.gold }}
+                value={startNo}
+                onChange={e=>setStartNo(Math.max(1, parseInt(e.target.value, 10) || 1))}
+              />
+            </div>
+            <div style={{ display:'flex', alignItems:'center', gap:8, marginTop:18 }}>
+              <input
+                type="checkbox"
+                id="chkDriveSync"
+                checked={syncDriveChecked}
+                onChange={e=>setSyncDriveChecked(e.target.checked)}
+                style={{ cursor:'pointer' }}
+              />
+              <label htmlFor="chkDriveSync" style={{ fontSize:12, color:'#fff', cursor:'pointer' }}>
+                Auto-update & rename existing PDF files in Google Drive ({driveConnected ? '✅ Drive Connected' : '⚠ Drive Offline'})
+              </label>
+            </div>
+          </div>
+
+          {/* Sequence Preview Table */}
+          <div style={{ overflowX:'auto', marginBottom:14, borderRadius:8, border:'1px solid rgba(255,255,255,0.06)' }}>
+            <table style={{ width:'100%', borderCollapse:'collapse', fontSize:11.5 }}>
+              <thead>
+                <tr style={{ background:'rgba(255,255,255,0.05)', color:C.textMuted }}>
+                  <th style={{ ...S.th, textAlign:'left' }}>Date</th>
+                  <th style={{ ...S.th, textAlign:'left' }}>Customer</th>
+                  <th style={{ ...S.th, textAlign:'right' }}>Amount</th>
+                  <th style={{ ...S.th, textAlign:'center' }}>Current Bill No</th>
+                  <th style={{ ...S.th, textAlign:'center' }}>New Sequential No</th>
+                  <th style={{ ...S.th, textAlign:'center' }}>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {projectedBills.map(b => (
+                  <tr key={b.id || b.billNo} style={{ borderBottom:'1px solid rgba(255,255,255,0.04)', background: b.isChanged ? 'rgba(56,189,248,0.04)' : 'transparent' }}>
+                    <td style={{ ...S.td, color:C.textMuted }}>{b.date}</td>
+                    <td style={{ ...S.td, fontWeight:700, color:'#fff' }}>{b.customer}</td>
+                    <td style={{ ...S.td, textAlign:'right', fontWeight:600 }}>{fmtINR(b.netAmount)}</td>
+                    <td style={{ ...S.td, textAlign:'center', color: b.isChanged ? '#94a3b8' : C.gold, fontWeight:700 }}>
+                      #{b.billNo}
+                    </td>
+                    <td style={{ ...S.td, textAlign:'center', color: b.isChanged ? '#38bdf8' : C.green, fontWeight:800, fontSize:12 }}>
+                      #{b.newBillNo}
+                    </td>
+                    <td style={{ ...S.td, textAlign:'center' }}>
+                      <span style={S.badge(b.isChanged ? 'blue' : 'green')}>
+                        {b.isChanged ? `Renumbering to #${b.newBillNo}` : '✓ Kept Same'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', flexWrap:'wrap', gap:10 }}>
+            <div style={{ fontSize:11.5, color:'#94a3b8' }}>
+              {totalChanges > 0
+                ? `⚡ ${totalChanges} bill(s) will change number. Next new bill will be #${nextProjectedNo}.`
+                : `✅ All bills already match sequence #${startNo} to #${nextProjectedNo-1}.`}
+            </div>
+            <button
+              style={{
+                ...S.btn('drive'),
+                background:'linear-gradient(135deg, #2563eb 0%, #0284c7 100%)',
+                border:'1px solid #38bdf8',
+                padding:'10px 20px',
+                fontSize:12,
+                fontWeight:800,
+                cursor: isProcessing ? 'not-allowed' : 'pointer'
+              }}
+              onClick={handleApplyResequence}
+              disabled={isProcessing}
+            >
+              {isProcessing ? '⟳ Re-sequencing & Syncing...' : `🚀 Apply #${startNo} Sequence & Sync to Drive`}
+            </button>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div style={{ display:'flex', justifyContent:'flex-end', borderTop:'1px solid rgba(255,255,255,0.08)', paddingTop:14 }}>
+          <button style={{ ...S.btn(), padding:'8px 16px', fontSize:12 }} onClick={onClose} disabled={isProcessing}>Close</button>
+        </div>
+
+      </div>
+    </div>
+  );
+}
+
 // ── NEW & EDIT BILL FORM ──────────────────────────────────────────────────────
 function NewBillForm({ customers, bills, countMap, onSave, editBill, onCancelEdit, driveConnected, company }) {
   const nextNo = editBill ? editBill.billNo : bills.length > 0 ? Math.max(...bills.map(b=>Number(b.billNo)||0))+1 : 1;
   const [form, setForm]           = useState(editBill || { billNo:nextNo, date:today(), customer:'', partyGst:'', items:[{id:uid(),delNo:'',poNo:'',variety:'',count:'',kattu:'',kazhi:'',rate:'',amount:''}], status:'pending', payments:[] });
+  const [originalBillNo, setOriginalBillNo] = useState(editBill?.billNo || null);
   const [saving, setSaving]       = useState(false);
   const [uploadStatus, setUpload] = useState(null); // null | 'uploading' | 'done' | 'error'
   const [driveUrl, setDriveUrl]   = useState(editBill?.driveUrl || null);
@@ -1263,6 +1731,7 @@ function NewBillForm({ customers, bills, countMap, onSave, editBill, onCancelEdi
   useEffect(() => {
     if (editBill) {
       setForm(editBill);
+      setOriginalBillNo(editBill.billNo);
       setDriveUrl(editBill.driveUrl || null);
     }
   }, [editBill]);
@@ -1333,7 +1802,10 @@ function NewBillForm({ customers, bills, countMap, onSave, editBill, onCancelEdi
     const htmlContent = generateBillHTML(bill, company);
 
     if (driveConnected) {
-      const result = await api.saveAndUploadBill({ billData: bill, htmlContent });
+      const result = await api.saveAndUploadBill({
+        billData: { ...bill, oldBillNo: originalBillNo },
+        htmlContent
+      });
       if (result.success) {
         const billWithUrl = {
           ...bill,
@@ -1345,6 +1817,7 @@ function NewBillForm({ customers, bills, countMap, onSave, editBill, onCancelEdi
         };
         await onSave(billWithUrl);
         setDriveUrl(result.driveUrl);
+        setOriginalBillNo(bill.billNo);
         setUpload('done');
       } else {
         setErrMsg(result.error || 'Drive upload failed');
@@ -1612,7 +2085,7 @@ function NewBillForm({ customers, bills, countMap, onSave, editBill, onCancelEdi
 }
 
 // ── BILLS LIST ────────────────────────────────────────────────────────────────
-function BillsList({ bills, setBills, onEditBill, onCloneBill, customers, company, onDeleteBill }) {
+function BillsList({ bills, setBills, onEditBill, onCloneBill, customers, company, onDeleteBill, onShowSequenceModal }) {
   const [filter, setFilter]               = useState('all');
   const [dateFilter, setDateFilter]       = useState('all');
   const [selectedMonth, setSelectedMonth] = useState('all');
@@ -1759,7 +2232,12 @@ function BillsList({ bills, setBills, onEditBill, onCloneBill, customers, compan
           <span>☁ {syncedCount} of {bills.length} bills backed up to Google Drive PDF (Month-Wise Folders)</span>
           {orgMessage && <span style={{ color:C.gold, fontSize:11, marginLeft:10 }}>{orgMessage}</span>}
         </div>
-        <div style={{ display:'flex', gap:8 }}>
+        <div style={{ display:'flex', gap:8, flexWrap:'wrap', alignItems:'center' }}>
+          {onShowSequenceModal && (
+            <button style={{ ...S.btn('blue'), padding:'6px 12px', fontSize:10, fontWeight:700 }} onClick={onShowSequenceModal} title="Re-sync bill sequence and order">
+              ⚡ Re-sync Bill Order
+            </button>
+          )}
           <button style={{ ...S.btn('drive'), padding:'6px 12px', fontSize:10 }} onClick={handleOrganizeDrive} disabled={organizingDrive}>
             {organizingDrive ? '⟳ Organizing...' : '📁 Sync Month Folders'}
           </button>
@@ -2529,7 +3007,7 @@ Kindly file GSTR-3B / GSTR-1.`;
               </tr>
             </thead>
             <tbody>
-              {bills.filter(b => (b.date || '').startsWith(selectedMonth)).map(b => {
+              {bills.filter(b => (b.date || '').startsWith(selectedMonth)).sort((a, b) => (Number(a.billNo) || 0) - (Number(b.billNo) || 0)).map(b => {
                 const cgst = Number(b.cgst || 0);
                 const sgst = Number(b.sgst || 0);
                 const totalGst = cgst + sgst;
@@ -2644,7 +3122,7 @@ function AnimatedCounter({ value, duration = 800, isCurrency = false, prefix = '
 }
 
 // ── DASHBOARD ─────────────────────────────────────────────────────────────────
-function Dashboard({ bills, onNewBill, onShowLedger, customers, company, onDeleteBill, onShowMonthEnd }) {
+function Dashboard({ bills, onNewBill, onShowLedger, customers, company, onDeleteBill, onShowMonthEnd, onShowSequenceModal }) {
   const totalAmt   = bills.reduce((s,b)=>s+Number(b.netAmount||0),0);
   const totalPaid  = bills.reduce((s,b)=>s+getBillFinancials(b).totalPaid,0);
   const pendingAmt = Math.max(0, totalAmt - totalPaid);
@@ -2706,6 +3184,11 @@ function Dashboard({ bills, onNewBill, onShowLedger, customers, company, onDelet
           </div>
         </div>
         <div style={{ display:'flex', gap:10, alignItems:'center', flexWrap:'wrap' }}>
+          {onShowSequenceModal && (
+            <button style={{ ...S.btn('blue'), padding:'10px 16px', fontSize:12, fontWeight:700, display:'flex', alignItems:'center', gap:6 }} onClick={onShowSequenceModal} className="btn-hover" title="Re-sync bill sequence, order, and Drive filenames">
+              ⚡ Re-sync Bill Order
+            </button>
+          )}
           <button style={{ ...S.btn('gold'), padding:'10px 18px', fontSize:12, fontWeight:700, display:'flex', alignItems:'center', gap:6 }} onClick={onShowMonthEnd} className="btn-hover">
             📅 Month-End Closing & Audit
           </button>
@@ -3715,6 +4198,12 @@ function App() {
           }}>{l}</button>
         ))}
         <div style={{ marginLeft:'auto', display:'flex', alignItems:'center', gap:10, padding:'10px 0' }}>
+          <button
+            style={{ ...S.btn('gold'), padding:'5px 12px', fontSize:11, display:'flex', alignItems:'center', gap:5, cursor:'pointer', fontWeight:700 }}
+            onClick={()=>setShowMonthEnd(true)}
+            title="Consolidated Month-End Auditor Book (Single PDF for CA / Auditor)">
+            📑 Auditor Book
+          </button>
           <button
             style={{ ...S.btn('drive'), padding:'5px 12px', fontSize:11, display:'flex', alignItems:'center', gap:5, cursor:'pointer' }}
             onClick={()=>api.openExternal('https://drive.google.com/drive/folders/11KMBP0HHa2AFl30zjL8-a_-BQk9MgWM9?usp=drive_link')}

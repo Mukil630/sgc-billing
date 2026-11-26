@@ -268,6 +268,21 @@ async function uploadBillToVaults(drive, billData, pdfBuffer) {
         }
       }
 
+      // If not found yet and oldBillNo exists (e.g., bill number changed during edit), check under oldBillNo!
+      if (!target && billData.oldBillNo && Number(billData.oldBillNo) !== Number(billData.billNo)) {
+        try {
+          const oldInMonth = await findExistingFiles(drive, targetFolderId, billData.oldBillNo);
+          if (oldInMonth.length > 0) {
+            target = oldInMonth[0];
+          } else {
+            const oldInParent = await findExistingFiles(drive, parentFolderId, billData.oldBillNo);
+            if (oldInParent.length > 0) target = oldInParent[0];
+          }
+        } catch (oldSearchErr) {
+          console.warn(`Drive list for oldBillNo failed:`, oldSearchErr.message);
+        }
+      }
+
       // Extra safeguard: Never treat a folder as the target bill file
       if (target && (target.id === targetFolderId || target.id === parentFolderId)) {
         target = null;
@@ -280,6 +295,7 @@ async function uploadBillToVaults(drive, billData, pdfBuffer) {
         try {
           driveRes = await drive.files.update({
             fileId: target.id,
+            requestBody: { name: fileName },
             addParents: targetFolderId !== parentFolderId ? targetFolderId : undefined,
             removeParents: target.parents && target.parents.includes(parentFolderId) && parentFolderId !== targetFolderId ? parentFolderId : undefined,
             media,
@@ -288,6 +304,7 @@ async function uploadBillToVaults(drive, billData, pdfBuffer) {
         } catch (moveErr) {
           driveRes = await drive.files.update({
             fileId: target.id,
+            requestBody: { name: fileName },
             media,
             fields: 'id, webViewLink, name',
           });
@@ -590,6 +607,131 @@ ipcMain.handle('generate-month-end-report', async (_, monthKey) => {
   }
 });
 
+// ── GENERATE CONSOLIDATED MONTH-END AUDITOR PDF & TELEGRAM DISPATCH ───────────
+ipcMain.handle('generate-month-end-auditor-pdf', async (_, payload = {}) => {
+  try {
+    const { monthKey, action = 'all', notifyTelegram = true } = (typeof payload === 'string' ? { monthKey: payload } : payload);
+    const {
+      getMonthLabel,
+      generateAuditorBookHTML,
+      buildAuditorTelegramCaption,
+      sendAuditorPdfToTelegram,
+      uploadAuditorBookToVaults
+    } = require('./auditor_book.js');
+
+    const now = new Date();
+    const targetMonth = monthKey || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const bills = store.get('sgc-bills', []);
+    const company = store.get('sgc-company-profile', {}) || {};
+
+    const monthBills = bills
+      .filter(b => b.date && b.date.startsWith(targetMonth))
+      .sort((a, b) => (Number(a.billNo) || 0) - (Number(b.billNo) || 0));
+
+    if (monthBills.length === 0) {
+      return { success: false, error: `No bills found for ${targetMonth}. Please create bills first before generating Auditor Book.` };
+    }
+
+    const monthName = getMonthLabel(targetMonth);
+    const safeMonthName = monthName.replace(/[^a-zA-Z0-9]/g, '_');
+    const fileName = `SGC_Auditor_Book_${targetMonth}_${safeMonthName}.pdf`;
+    const monthFolderName = `${targetMonth} (${monthName})`;
+
+    // 1. Generate consolidated multi-page HTML
+    const fullHtml = generateAuditorBookHTML(targetMonth, monthBills, company);
+
+    // 2. Render to single PDF buffer
+    const pdfBuffer = await generatePdfBuffer(fullHtml);
+
+    // 3. Determine save location
+    const defaultLocalDir = path.join(app.getPath('documents'), 'SGC Bills', monthFolderName);
+    if (!fs.existsSync(defaultLocalDir)) {
+      try { fs.mkdirSync(defaultLocalDir, { recursive: true }); } catch (_) {}
+    }
+    let localFilePath = path.join(defaultLocalDir, fileName);
+
+    if (action === 'save_dialog' && mainWindow) {
+      const { filePath, canceled } = await dialog.showSaveDialog(mainWindow, {
+        title: `Save Auditor Book (${monthName})`,
+        defaultPath: localFilePath,
+        filters: [{ name: 'PDF Documents', extensions: ['pdf'] }]
+      });
+      if (canceled) return { success: false, canceled: true };
+      if (filePath) localFilePath = filePath;
+    }
+
+    fs.writeFileSync(localFilePath, pdfBuffer);
+
+    // Also mirror to jarvis-core storage reports directory
+    const jarvisReportsDir = 'C:\\Users\\mukil\\jarvis-core\\storage\\reports';
+    if (fs.existsSync('C:\\Users\\mukil\\jarvis-core\\storage')) {
+      if (!fs.existsSync(jarvisReportsDir)) {
+        try { fs.mkdirSync(jarvisReportsDir, { recursive: true }); } catch (_) {}
+      }
+      try { fs.writeFileSync(path.join(jarvisReportsDir, fileName), pdfBuffer); } catch (_) {}
+    }
+
+    // 4. Upload to Google Drive Master Vault (if client available)
+    let driveUrl = null;
+    let driveFileId = null;
+    let driveErrors = [];
+    const client = getDriveClient();
+    if (client && client.drive) {
+      try {
+        const driveRes = await uploadAuditorBookToVaults({
+          drive: client.drive,
+          vaultFolders: VAULT_FOLDERS,
+          monthKey: targetMonth,
+          pdfBuffer,
+          fileName,
+          getOrCreateMonthFolder
+        });
+        driveUrl = driveRes.primaryUrl;
+        driveFileId = driveRes.primaryFileId;
+        driveErrors = driveRes.errors;
+      } catch (driveErr) {
+        console.warn('Drive upload error for auditor book:', driveErr.message);
+        driveErrors.push(driveErr.message);
+      }
+    }
+
+    // 5. Dispatch to Mukil's Telegram bot
+    let telegramResult = null;
+    if (notifyTelegram || action === 'telegram' || action === 'all') {
+      const caption = buildAuditorTelegramCaption({
+        monthKey: targetMonth,
+        bills: monthBills,
+        company,
+        driveUrl
+      });
+      telegramResult = await sendAuditorPdfToTelegram({
+        pdfBuffer,
+        fileName,
+        caption
+      });
+    }
+
+    return {
+      success: true,
+      monthKey: targetMonth,
+      monthName,
+      totalBills: monthBills.length,
+      fileName,
+      filePath: localFilePath,
+      fileSize: pdfBuffer.length,
+      driveUrl,
+      driveFileId,
+      driveErrors: driveErrors.length > 0 ? driveErrors : undefined,
+      telegramSent: telegramResult ? telegramResult.success : false,
+      telegramMessageId: telegramResult ? telegramResult.messageId : null,
+      telegramError: telegramResult && !telegramResult.success ? telegramResult.error : null
+    };
+  } catch (err) {
+    console.error('generate-month-end-auditor-pdf error:', err);
+    return { success: false, error: err.message };
+  }
+});
+
 // ── AUTONOMOUS BACKGROUND SYNC DAEMON ──────────────────────────────────────────
 async function runAutonomousBackgroundSync() {
   try {
@@ -683,15 +825,32 @@ ipcMain.handle('delete-bill-from-drive', async (_, { billData }) => {
       });
     }
 
-    // Also search Drive by padded billNo in month folders across all vaults
+    // Search in all vault folders by bill number across both month subfolder and parent root
     for (const parentFolderId of VAULT_FOLDERS) {
       try {
         const monthFolderName = getMonthFolderName(billData.date);
         const targetFolderId = await getOrCreateMonthFolder(drive, parentFolderId, monthFolderName);
-        const existing = await findExistingFiles(drive, targetFolderId, billData.billNo);
-        existing.forEach(f => fileIdsToDelete.add(f.id));
+        const existingInMonth = await findExistingFiles(drive, targetFolderId, billData.billNo);
+        existingInMonth.forEach(f => fileIdsToDelete.add(f.id));
+
+        const existingInParent = await findExistingFiles(drive, parentFolderId, billData.billNo);
+        existingInParent.forEach(f => fileIdsToDelete.add(f.id));
       } catch (searchErr) {
         console.warn('Drive search during delete failed:', searchErr.message);
+      }
+    }
+
+    // Also search for oldBillNo if present and different
+    if (billData.oldBillNo && Number(billData.oldBillNo) !== Number(billData.billNo)) {
+      for (const parentFolderId of VAULT_FOLDERS) {
+        try {
+          const monthFolderName = getMonthFolderName(billData.date);
+          const targetFolderId = await getOrCreateMonthFolder(drive, parentFolderId, monthFolderName);
+          const oldInMonth = await findExistingFiles(drive, targetFolderId, billData.oldBillNo);
+          oldInMonth.forEach(f => fileIdsToDelete.add(f.id));
+          const oldInParent = await findExistingFiles(drive, parentFolderId, billData.oldBillNo);
+          oldInParent.forEach(f => fileIdsToDelete.add(f.id));
+        } catch (_) {}
       }
     }
 
@@ -706,9 +865,11 @@ ipcMain.handle('delete-bill-from-drive', async (_, { billData }) => {
           continue;
         }
         await drive.files.delete({ fileId });
-        deleted.push(fileId);
+        deleted.push({ fileId, name: fileMeta.data.name });
       } catch (delErr) {
-        errors.push(`File ${fileId}: ${delErr.message}`);
+        if (delErr.code !== 404 && (!delErr.message || !delErr.message.includes('notFound'))) {
+          errors.push(`File ${fileId}: ${delErr.message}`);
+        }
       }
     }
     return { success: true, deleted, errors };
