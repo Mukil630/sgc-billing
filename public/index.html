@@ -50,6 +50,18 @@
   .btn-hover:hover { filter: brightness(1.05); transform: translateY(-1px); }
   .btn-hover:active { transform: translateY(0); }
 
+  .nav-sidebar-item { transition: all 0.15s ease; }
+  .nav-sidebar-item:hover {
+    background: rgba(255, 255, 255, 0.08) !important;
+    color: #FFFFFF !important;
+  }
+  .nav-sidebar-item:hover span {
+    color: #FFFFFF !important;
+  }
+  .nav-sidebar-item:hover svg {
+    color: #FFFFFF !important;
+  }
+
   .stat-card-animated {
     position: relative;
     overflow: hidden;
@@ -4082,7 +4094,7 @@ function App() {
             </div>
             <div>
               <div style={{ fontSize:15, fontWeight:800, color:'#FFFFFF', letterSpacing:0.3 }}>SGC Billing</div>
-              <div style={{ fontSize:10, color:'#94A3B8' }}>Smart Business. Smart Growth.</div>
+              <div style={{ fontSize:10.5, color:'#CBD5E1', fontWeight:500 }}>Smart Business. Smart Growth.</div>
             </div>
           </div>
 
@@ -4108,24 +4120,24 @@ function App() {
                     border: 'none',
                     cursor: 'pointer',
                     background: active ? '#2563EB' : 'transparent',
-                    color: active ? '#FFFFFF' : '#94A3B8',
-                    fontWeight: active ? 700 : 500, color: active ? '#FFFFFF' : '#1E293B',
+                    color: active ? '#FFFFFF' : '#CBD5E1',
+                    fontWeight: active ? 700 : 600,
                     fontSize: 13,
                     transition: 'all 0.15s ease',
                     textAlign: 'left'
                   }}
-                  className="btn-hover"
+                  className="btn-hover nav-sidebar-item"
                 >
                   <item.icon size={17} color={active ? '#FFFFFF' : '#94A3B8'} />
-                  <span>{item.label}</span>
+                  <span style={{ color: active ? '#FFFFFF' : '#CBD5E1', fontWeight: active ? 700 : 600 }}>{item.label}</span>
                 </button>
               );
             })}
           </nav>
 
           {/* Quick Shortcuts */}
-          <div style={{ marginTop:18, paddingTop:14, borderTop:'1px solid rgba(255,255,255,0.08)' }}>
-            <div style={{ fontSize:10, textTransform:'uppercase', color:'#64748B', fontWeight:700, padding:'0 14px 6px', letterSpacing:0.5 }}>
+          <div style={{ marginTop:18, paddingTop:14, borderTop:'1px solid rgba(255,255,255,0.1)' }}>
+            <div style={{ fontSize:10.5, textTransform:'uppercase', color:'#94A3B8', fontWeight:700, padding:'0 14px 8px', letterSpacing:1 }}>
               Shortcuts
             </div>
             <button
@@ -4135,21 +4147,21 @@ function App() {
                 display: 'flex',
                 alignItems: 'center',
                 gap: 10,
-                padding: '8px 14px',
+                padding: '9px 14px',
                 borderRadius: 8,
-                marginBottom: 2,
+                marginBottom: 3,
                 border: 'none',
                 cursor: 'pointer',
-                background: tab === 'new' ? 'rgba(37,99,235,0.2)' : 'transparent',
-                color: tab === 'new' ? '#60A5FA' : '#CBD5E1',
-                fontSize: 12,
+                background: tab === 'new' ? '#2563EB' : 'transparent',
+                color: tab === 'new' ? '#FFFFFF' : '#E2E8F0',
+                fontSize: 12.5,
                 fontWeight: 600,
                 textAlign: 'left'
               }}
-              className="btn-hover"
+              className="btn-hover nav-sidebar-item"
             >
               <span>➕</span>
-              <span>{editBill ? 'Edit Bill ✎' : 'Create New Bill'}</span>
+              <span style={{ color: tab === 'new' ? '#FFFFFF' : '#E2E8F0' }}>{editBill ? 'Edit Bill ✎' : 'Create New Bill'}</span>
             </button>
             <button
               onClick={() => setTab('gmail-sync')}
@@ -4158,21 +4170,21 @@ function App() {
                 display: 'flex',
                 alignItems: 'center',
                 gap: 10,
-                padding: '8px 14px',
+                padding: '9px 14px',
                 borderRadius: 8,
-                marginBottom: 2,
+                marginBottom: 3,
                 border: 'none',
                 cursor: 'pointer',
-                background: tab === 'gmail-sync' ? 'rgba(37,99,235,0.2)' : 'transparent',
-                color: tab === 'gmail-sync' ? '#60A5FA' : '#CBD5E1',
-                fontSize: 12,
+                background: tab === 'gmail-sync' ? '#2563EB' : 'transparent',
+                color: tab === 'gmail-sync' ? '#FFFFFF' : '#E2E8F0',
+                fontSize: 12.5,
                 fontWeight: 600,
                 textAlign: 'left'
               }}
-              className="btn-hover"
+              className="btn-hover nav-sidebar-item"
             >
               <span>📥</span>
-              <span>Gmail Sync</span>
+              <span style={{ color: tab === 'gmail-sync' ? '#FFFFFF' : '#E2E8F0' }}>Gmail Sync</span>
             </button>
           </div>
         </div>
