@@ -4017,6 +4017,7 @@ function App() {
   const [videoProgress, setVideoProgress] = useState(0);
   const [syncingAll, setSyncingAll] = useState(false);
   const [showMonthEnd, setShowMonthEnd] = useState(false);
+  const [showSequenceModal, setShowSequenceModal] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -4047,6 +4048,7 @@ function App() {
     setBills(prev => {
       const exists = prev.find(b => b.id === bill.id);
       const updated = exists ? prev.map(b => b.id === bill.id ? bill : b) : [...prev, bill];
+      updated.sort((a, b) => (Number(a.billNo) || 0) - (Number(b.billNo) || 0));
       api.storeSet('sgc-bills', updated);
       return updated;
     });
@@ -4057,17 +4059,21 @@ function App() {
     if (!billToDelete) return;
     if (!confirm(`Are you sure you want to delete Bill #${billToDelete.billNo} (${billToDelete.customer})?\n\nThis will also permanently delete the PDF file from Google Drive vaults.`)) return;
 
+    let driveDeletedCount = 0;
+    let driveErrors = [];
     // 1. Remove from Drive vaults unconditionally across all file IDs and bill numbers
     if (billToDelete.driveFileId || billToDelete.vaultFiles || billToDelete.billNo) {
       try {
         const driveDelRes = await api.deleteBillFromDrive({ billData: billToDelete });
         if (driveDelRes && driveDelRes.success) {
+          driveDeletedCount = (driveDelRes.deleted || []).length;
           console.log(`[DRIVE] Successfully deleted Bill #${billToDelete.billNo} from Drive vaults:`, driveDelRes.deleted);
-        } else {
-          console.warn(`[DRIVE] Drive delete response:`, driveDelRes);
+        } else if (driveDelRes && driveDelRes.errors) {
+          driveErrors = driveDelRes.errors;
         }
       } catch (err) {
         console.warn('Failed to delete bill from drive:', err);
+        driveErrors.push(err.message);
       }
     }
 
@@ -4075,6 +4081,11 @@ function App() {
     const u = bills.filter(b => b.id !== id);
     setBills(u);
     await api.storeSet('sgc-bills', u);
+
+    const driveInfo = driveDeletedCount > 0
+      ? `\n☁️ Google Drive-la irundhu ${driveDeletedCount} PDF file(s) delete aaiduchu!`
+      : (driveErrors.length > 0 ? `\n⚠️ Drive sync warning: ${driveErrors.join(', ')}` : '\n☁️ Drive vault sync verified.');
+    alert(`🗑️ Bill #${billToDelete.billNo} (${billToDelete.customer}) delete aagiruchu!${driveInfo}`);
   };
 
   const handleEditBill = (bill) => {
@@ -4231,9 +4242,9 @@ function App() {
       </nav>
 
       <main style={S.main}>
-        {tab==='dashboard'  && <Dashboard bills={bills} onNewBill={()=>{ setEditBill(null); setTab('new'); }} onShowLedger={c=>setLedger(c)} customers={customers} company={company} onDeleteBill={handleDeleteBill} onShowMonthEnd={()=>setShowMonthEnd(true)} />}
+        {tab==='dashboard'  && <Dashboard bills={bills} onNewBill={()=>{ setEditBill(null); setTab('new'); }} onShowLedger={c=>setLedger(c)} customers={customers} company={company} onDeleteBill={handleDeleteBill} onShowMonthEnd={()=>setShowMonthEnd(true)} onShowSequenceModal={()=>setShowSequenceModal(true)} />}
         {tab==='new'        && <NewBillForm customers={customers} bills={bills} countMap={countMap} onSave={saveBill} editBill={editBill} onCancelEdit={()=>{ setEditBill(null); setTab('bills'); }} driveConnected={driveConnected} company={company} />}
-        {tab==='bills'      && <BillsList bills={bills} setBills={setBills} onEditBill={handleEditBill} onCloneBill={handleCloneBill} customers={customers} company={company} onDeleteBill={handleDeleteBill} />}
+        {tab==='bills'      && <BillsList bills={bills} setBills={setBills} onEditBill={handleEditBill} onCloneBill={handleCloneBill} customers={customers} company={company} onDeleteBill={handleDeleteBill} onShowSequenceModal={()=>setShowSequenceModal(true)} />}
         {tab==='customers'  && <CustomersPage customers={customers} bills={bills} setCustomers={setCustomers} onShowLedger={c=>setLedger(c)} />}
         {tab==='analytics'  && <AnalyticsPage bills={bills} customers={customers} />}
         {tab==='settings'   && <SettingsPage countMap={countMap} setCountMap={setCountMap} driveConnected={driveConnected} onDriveConnect={handleDriveConnect} onDriveDisconnect={handleDriveDisconnect} folderId={folderId} setFolderId={setFolderId} company={company} setCompany={setCompany} bills={bills} setBills={setBills} customers={customers} setCustomers={setCustomers} syncingAll={syncingAll} syncAllBills={syncAllBills} />}
@@ -4246,6 +4257,9 @@ function App() {
       )}
       {showMonthEnd && (
         <MonthEndModal bills={bills} company={company} onClose={()=>setShowMonthEnd(false)} />
+      )}
+      {showSequenceModal && (
+        <BillSequenceModal bills={bills} setBills={setBills} company={company} driveConnected={driveConnected} onClose={()=>setShowSequenceModal(false)} />
       )}
     </div>
   );
