@@ -801,6 +801,79 @@ async function runAutonomousBackgroundSync() {
         mainWindow.webContents.send('bills-updated', bills);
       }
     }
+
+    // 3. Autonomous Month-1st Auditor Book Auto-Dispatch
+    try {
+      const now = new Date();
+      if (now.getDate() === 1) {
+        const prevMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 15);
+        const prevMonthKey = `${prevMonthDate.getFullYear()}-${String(prevMonthDate.getMonth() + 1).padStart(2, '0')}`;
+        const lastAuditorMonth = store.get('last-auditor-auto-dispatched-month');
+
+        if (lastAuditorMonth !== prevMonthKey) {
+          const allBills = store.get('sgc-bills', []);
+          const prevMonthBills = allBills
+            .filter(b => b.date && b.date.startsWith(prevMonthKey))
+            .sort((a, b) => (Number(a.billNo) || 0) - (Number(b.billNo) || 0));
+
+          if (prevMonthBills.length > 0) {
+            console.log(`[Auto-Daemon] Today is Month 1st! Auto-compiling Auditor Book for ${prevMonthKey} (${prevMonthBills.length} bills)...`);
+            const {
+              generateAuditorBookHTML,
+              buildAuditorTelegramCaption,
+              sendAuditorPdfToTelegram,
+              uploadAuditorBookToVaults,
+              getMonthLabel
+            } = require('./auditor_book.js');
+
+            const comp = store.get('sgc-company-profile', {}) || {};
+            const fullHtml = generateAuditorBookHTML(prevMonthKey, prevMonthBills, comp);
+            const pdfBuf = await generatePdfBuffer(fullHtml);
+
+            const monthName = getMonthLabel(prevMonthKey);
+            const safeMonthName = monthName.replace(/[^a-zA-Z0-9]/g, '_');
+            const fileName = `SGC_Auditor_Book_${prevMonthKey}_${safeMonthName}.pdf`;
+            const monthFolderName = `${prevMonthKey} (${monthName})`;
+
+            const docsDir = path.join(app.getPath('documents'), 'SGC Bills', monthFolderName);
+            if (!fs.existsSync(docsDir)) {
+              try { fs.mkdirSync(docsDir, { recursive: true }); } catch (_) {}
+            }
+            fs.writeFileSync(path.join(docsDir, fileName), pdfBuf);
+
+            let driveUrl = null;
+            if (client && client.drive) {
+              try {
+                const driveRes = await uploadAuditorBookToVaults({
+                  drive: client.drive,
+                  vaultFolders: VAULT_FOLDERS,
+                  monthKey: prevMonthKey,
+                  pdfBuffer: pdfBuf,
+                  fileName,
+                  getOrCreateMonthFolder
+                });
+                driveUrl = driveRes.primaryUrl;
+              } catch (dErr) {
+                console.warn('[Auto-Daemon] Drive upload error:', dErr.message);
+              }
+            }
+
+            const caption = buildAuditorTelegramCaption({
+              monthKey: prevMonthKey,
+              bills: prevMonthBills,
+              company: comp,
+              driveUrl
+            });
+            await sendAuditorPdfToTelegram({ pdfBuffer: pdfBuf, fileName, caption });
+
+            store.set('last-auditor-auto-dispatched-month', prevMonthKey);
+            console.log(`[Auto-Daemon] ✅ Successfully auto-dispatched Month-1st Auditor Book for ${prevMonthKey} to Telegram!`);
+          }
+        }
+      }
+    } catch (autoAuditorErr) {
+      console.warn('[Auto-Daemon] Month-1st Auditor Book check error:', autoAuditorErr.message);
+    }
   } catch (daemonErr) {
     console.warn('[Auto-Daemon] Cycle error:', daemonErr.message);
   }
