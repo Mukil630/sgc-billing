@@ -52,6 +52,22 @@ app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(
 app.on('activate', () => { if (!mainWindow) createWindow(); });
 
 // ── DATA STORE IPC ────────────────────────────────────────────────────────────
+function mirrorStoreToJarvis(key, value) {
+  const targetPaths = [
+    path.join('C:', 'Users', 'mukil', 'jarvis-core', 'storage', 'memory', 'sgc-billing-data.json'),
+    path.join('C:', 'Users', 'mukil', 'jarvis-core', 'storage', 'bills', 'sgc-billing-data.json'),
+  ];
+  for (const p of targetPaths) {
+    try {
+      if (fs.existsSync(p)) {
+        const mdata = JSON.parse(fs.readFileSync(p, 'utf8'));
+        mdata[key] = value;
+        fs.writeFileSync(p, JSON.stringify(mdata, null, 2), 'utf8');
+      }
+    } catch (_) {}
+  }
+}
+
 ipcMain.handle('store-get', async (_, key) => {
   if (key === 'drive-folder-id') return '11KMBP0HHa2AFl30zjL8-a_-BQk9MgWM9';
   return store.get(key, null);
@@ -59,6 +75,7 @@ ipcMain.handle('store-get', async (_, key) => {
 
 ipcMain.handle('store-set', async (_, key, value) => {
   store.set(key, value);
+  mirrorStoreToJarvis(key, value);
   return true;
 });
 
@@ -377,8 +394,13 @@ async function generatePdfBuffer(htmlContent) {
 }
 
 // ── SAVE & UPLOAD BILL (PDF → Google Drive) ───────────────────────────────────
-ipcMain.handle('save-and-upload-bill', async (_, { billData, htmlContent }) => {
+ipcMain.handle('save-and-upload-bill', async (_, payload) => {
   try {
+    const { billData, htmlContent } = payload || {};
+    const oldBillNo = payload?.oldBillNo || billData?.oldBillNo;
+    if (oldBillNo && billData) {
+      billData.oldBillNo = oldBillNo;
+    }
     const pdfBuffer = await generatePdfBuffer(htmlContent);
     const client = getDriveClient();
     if (!client) {
@@ -737,9 +759,11 @@ const { scanHandwrittenBillImage } = require('./ai_challan_scanner.js');
 
 ipcMain.handle('scan-handwritten-bill', async (_, payload) => {
   try {
+    delete require.cache[require.resolve('./ai_challan_scanner.js')];
+    const scanner = require('./ai_challan_scanner.js');
     const comp = store.get('sgc-company-profile', null);
     const customers = store.get('sgc-customers', []);
-    const res = await scanHandwrittenBillImage({
+    const res = await scanner.scanHandwrittenBillImage({
       ...payload,
       knownCustomers: payload?.knownCustomers || customers,
       companyName: comp?.name || 'Sri Ganapathi Colours'
@@ -828,18 +852,23 @@ async function runAutonomousBackgroundSync() {
     }
 
     if (anySynced) {
-      store.set('sgc-bills', bills);
-      const memPath = path.join('C:', 'Users', 'mukil', 'jarvis-core', 'storage', 'memory', 'sgc-billing-data.json');
-      try {
-        if (fs.existsSync(memPath)) {
-          const mdata = JSON.parse(fs.readFileSync(memPath, 'utf8'));
-          mdata['sgc-bills'] = bills;
-          fs.writeFileSync(memPath, JSON.stringify(mdata, null, 2), 'utf8');
+      // CRITICAL FIX: Merge into fresh store to never resurrect deleted bills or clobber edits!
+      const freshBills = store.get('sgc-bills', []);
+      for (const fresh of freshBills) {
+        const syncedMatch = bills.find(x => x.id === fresh.id);
+        if (syncedMatch && syncedMatch.driveUrl && !fresh.driveUrl) {
+          fresh.driveUrl = syncedMatch.driveUrl;
+          fresh.driveFileId = syncedMatch.driveFileId;
+          fresh.vaultFiles = syncedMatch.vaultFiles;
+          fresh.monthFolder = syncedMatch.monthFolder;
+          fresh.monthFolderId = syncedMatch.monthFolderId;
         }
-      } catch (_) {}
+      }
+      store.set('sgc-bills', freshBills);
+      mirrorStoreToJarvis('sgc-bills', freshBills);
 
       if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send('bills-updated', bills);
+        mainWindow.webContents.send('bills-updated', freshBills);
       }
     }
 

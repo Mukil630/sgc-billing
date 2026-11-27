@@ -1919,7 +1919,7 @@ function BillSequenceModal({ bills, setBills, company, driveConnected, onClose }
 }
 
 // ── NEW & EDIT BILL FORM ──────────────────────────────────────────────────────
-function NewBillForm({ customers, bills, countMap, onSave, editBill, onCancelEdit, driveConnected, company, triggerScan, onClearTriggerScan }) {
+function NewBillForm({ customers, bills, countMap, onSave, onSaveCustomer, editBill, onCancelEdit, driveConnected, company, triggerScan, onClearTriggerScan }) {
   const nextNo = editBill ? editBill.billNo : bills.length > 0 ? Math.max(...bills.map(b=>Number(b.billNo)||0))+1 : 1;
   const [form, setForm]           = useState(editBill || { billNo:nextNo, date:today(), customer:'', partyGst:'', items:[{id:uid(),delNo:'',poNo:'',variety:'',count:'',kattu:'',kazhi:'',rate:'',amount:''}], status:'pending', payments:[] });
   const [originalBillNo, setOriginalBillNo] = useState(editBill?.billNo || null);
@@ -2106,9 +2106,29 @@ function NewBillForm({ customers, bills, countMap, onSave, editBill, onCancelEdi
 
   const handleSave = async () => {
     if (!form.customer.trim()) { alert('Customer name required!'); return; }
+
+    const targetBillNo = Number(form.billNo);
+    const existingWithSameNo = bills.find(b => Number(b.billNo) === targetBillNo && b.id !== form.id);
+    if (existingWithSameNo) {
+      if (!confirm(`⚠️ Warning: Bill #${targetBillNo} already exists for "${existingWithSameNo.customer}" (Date: ${existingWithSameNo.date})!\n\nDo you want to proceed and save with this duplicate Bill #${targetBillNo}?`)) {
+        return;
+      }
+    }
+
     setSaving(true);
     setUpload('uploading');
     setErrMsg('');
+
+    // Auto-Save Customer & Party GST to Database if new or updated
+    const trimmedCust = (form.customer || '').trim();
+    const trimmedGst = (form.partyGst || '').trim();
+    if (trimmedCust && onSaveCustomer) {
+      try {
+        await onSaveCustomer(trimmedCust, trimmedGst);
+      } catch (custErr) {
+        console.warn('Customer auto-save warning:', custErr);
+      }
+    }
 
     const bill = buildBillObject();
     if (!form.id) {
@@ -2121,7 +2141,7 @@ function NewBillForm({ customers, bills, countMap, onSave, editBill, onCancelEdi
       try {
         const htmlContent = generateBillHTML(bill, company);
         const res = await api.saveAndUploadBill({
-          billData: bill,
+          billData: { ...bill, oldBillNo: originalBillNo },
           htmlContent,
           oldBillNo: originalBillNo
         });
@@ -3935,6 +3955,38 @@ function App() {
       api.storeSet('sgc-bills', updated);
       return updated;
     });
+    setEditBill(bill);
+  };
+
+  const handleSaveCustomer = async (custName, gst) => {
+    if (!custName || !custName.trim()) return;
+    const cleanName = custName.trim();
+    const cleanGst = (gst || '').trim();
+    const query = cleanName.toLowerCase();
+
+    setCustomers(prev => {
+      const existingIdx = prev.findIndex(c => (c.name || '').trim().toLowerCase() === query);
+      let updated;
+      if (existingIdx >= 0) {
+        if (cleanGst && prev[existingIdx].gst !== cleanGst) {
+          updated = prev.map((c, idx) => idx === existingIdx ? { ...c, gst: cleanGst } : c);
+        } else {
+          return prev;
+        }
+      } else {
+        const newCust = {
+          id: uid(),
+          name: cleanName,
+          gst: cleanGst,
+          phone: '',
+          createdAt: new Date().toISOString()
+        };
+        updated = [...prev, newCust];
+      }
+      api.storeSet('sgc-customers', updated);
+      console.log(`[CUSTOMER DB] Auto-saved customer "${cleanName}" (GST: ${cleanGst || 'None'})`);
+      return updated;
+    });
   };
 
   const handleDeleteBill = async (id) => {
@@ -3960,6 +4012,9 @@ function App() {
     const u = bills.filter(b => b.id !== id);
     setBills(u);
     await api.storeSet('sgc-bills', u);
+    if (editBill && editBill.id === id) {
+      setEditBill(null);
+    }
 
     const driveInfo = driveDeletedCount > 0
       ? `\n☁️ Google Drive-la irundhu ${driveDeletedCount} PDF file(s) delete aaiduchu!`
@@ -4106,8 +4161,8 @@ function App() {
                 <button
                   key={item.id}
                   onClick={() => {
+                    if (item.id === 'new') setEditBill(null);
                     setTab(item.id);
-                    if (item.id === 'new' && !editBill) setEditBill(null);
                   }}
                   style={{
                     width: '100%',
@@ -4339,10 +4394,32 @@ function App() {
       }}>
         {tab==='dashboard'  && <Dashboard bills={bills} onNewBill={(autoScan)=>{ setEditBill(null); setTab('new'); if (autoScan) setTriggerAiScan(true); }} onShowLedger={c=>setLedger(c)} customers={customers} company={company} onDeleteBill={handleDeleteBill} onShowMonthEnd={()=>setShowMonthEnd(true)} onShowSequenceModal={()=>setShowSequenceModal(true)} onNavigateTab={t=>setTab(t)} />}
         {tab==='bills'      && <BillsList bills={bills} setBills={setBills} onEditBill={handleEditBill} onCloneBill={handleCloneBill} customers={customers} company={company} onDeleteBill={handleDeleteBill} onShowSequenceModal={()=>setShowSequenceModal(true)} />}
-        {tab==='new'        && <NewBillForm customers={customers} bills={bills} countMap={countMap} onSave={saveBill} editBill={editBill} onCancelEdit={()=>{ setEditBill(null); setTab('bills'); }} driveConnected={driveConnected} company={company} triggerScan={triggerAiScan} onClearTriggerScan={()=>setTriggerAiScan(false)} />}
+        {tab==='new'        && <NewBillForm customers={customers} bills={bills} countMap={countMap} onSave={saveBill} onSaveCustomer={handleSaveCustomer} editBill={editBill} onCancelEdit={()=>{ setEditBill(null); setTab('bills'); }} driveConnected={driveConnected} company={company} triggerScan={triggerAiScan} onClearTriggerScan={()=>setTriggerAiScan(false)} />}
         {tab==='gst'        && <GSTTaxPage bills={bills} company={company} />}
         {tab==='analytics'  && <AnalyticsPage bills={bills} customers={customers} />}
-        {tab==='customers'  && <CustomersPage customers={customers} bills={bills} setCustomers={setCustomers} onShowLedger={c=>setLedger(c)} />}
+        {tab==='customers'  && (
+          <CustomersPage
+            customers={customers}
+            bills={bills}
+            setCustomers={setCustomers}
+            onShowLedger={c=>setLedger(c)}
+            onEditBill={handleEditBill}
+            onNewBillForCustomer={(cust) => {
+              const nextNo = bills.length > 0 ? Math.max(...bills.map(b=>Number(b.billNo)||0))+1 : 1;
+              setEditBill({
+                billNo: nextNo,
+                date: today(),
+                customer: cust.name,
+                partyGst: cust.gst || '',
+                items: [{ id: uid(), delNo: '', poNo: '', variety: '', count: '', kattu: '', kazhi: '', rate: '', amount: '' }],
+                status: 'pending',
+                payments: []
+              });
+              setTab('new');
+            }}
+            company={company}
+          />
+        )}
         {tab==='settings'   && <SettingsPage countMap={countMap} setCountMap={setCountMap} driveConnected={driveConnected} onDriveConnect={handleDriveConnect} onDriveDisconnect={handleDriveDisconnect} folderId={folderId} setFolderId={setFolderId} company={company} setCompany={setCompany} bills={bills} setBills={setBills} customers={customers} setCustomers={setCustomers} syncingAll={syncingAll} syncAllBills={syncAllBills} />}
         {tab==='gmail-sync' && <GmailSyncPage />}
         {tab==='drive-auth' && <DriveAuthPage />}
@@ -4356,11 +4433,436 @@ function App() {
   );
 }
 
-function CustomersPage({ customers, bills, setCustomers, onShowLedger }) {
+// ── CUSTOMER MONTH-WISE VISUAL BILLS & LEDGER VIEW ─────────────────────────
+function CustomerMonthWiseBillsView({ customer, bills, onBack, onEditBill, onNewBillForCustomer, company }) {
+  const custQuery = (customer.name || '').trim().toLowerCase();
+
+  const customerBills = useMemo(() => {
+    return bills.filter(b => (b.customer || '').trim().toLowerCase() === custQuery)
+      .sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0) || Number(b.billNo) - Number(a.billNo));
+  }, [bills, custQuery]);
+
+  const totalBilled = customerBills.reduce((s, b) => s + Number(b.netAmount || 0), 0);
+  const totalPaid = customerBills.reduce((s, b) => s + getBillFinancials(b).totalPaid, 0);
+  const totalOutstanding = Math.max(0, totalBilled - totalPaid);
+
+  const monthNames = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'
+  ];
+
+  // Group bills by month (e.g. 2026-11 -> November 2026)
+  const monthlyGroups = useMemo(() => {
+    const groups = {};
+    customerBills.forEach(b => {
+      let key = 'Other';
+      let label = 'Other Bills';
+      if (b.date) {
+        const parts = String(b.date).trim().split('-');
+        if (parts.length >= 2) {
+          const y = parts[0];
+          const mNum = parseInt(parts[1], 10);
+          key = `${y}-${String(mNum).padStart(2, '0')}`;
+          const mName = monthNames[mNum - 1] || 'Month';
+          label = `${mName} ${y}`;
+        }
+      }
+      if (!groups[key]) {
+        groups[key] = {
+          key,
+          label,
+          bills: [],
+          totalBilled: 0,
+          totalPaid: 0,
+          balance: 0
+        };
+      }
+      const fin = getBillFinancials(b);
+      groups[key].bills.push(b);
+      groups[key].totalBilled += Number(b.netAmount || 0);
+      groups[key].totalPaid += Number(fin.totalPaid || 0);
+      groups[key].balance += Number(fin.balance || 0);
+    });
+    return Object.values(groups).sort((a, b) => b.key.localeCompare(a.key));
+  }, [customerBills]);
+
+  const handlePrintStatement = () => {
+    api.printBill(generateCustomerStatementHTML(customer, customerBills, company));
+  };
+
+  const handleWhatsAppStatement = () => {
+    const lines = [
+      `🤝 *SRI GANAPATHI COLOURS — STATEMENT OF ACCOUNT*`,
+      `━━━━━━━━━━━━━━━━━━━━━━━━━`,
+      `*Party Name:* ${customer.name}`,
+      customer.gst ? `*GSTIN:* ${customer.gst}` : '',
+      `*Total Bills:* ${customerBills.length}`,
+      `*Total Invoiced:* ₹${totalBilled.toLocaleString('en-IN', {minimumFractionDigits:2})}`,
+      `*Total Paid:* ₹${totalPaid.toLocaleString('en-IN', {minimumFractionDigits:2})}`,
+      `*Total Balance Due:* ₹${totalOutstanding.toLocaleString('en-IN', {minimumFractionDigits:2})}`,
+      `━━━━━━━━━━━━━━━━━━━━━━━━━`,
+      `*Month-Wise Summary:*`,
+      ...monthlyGroups.map(m => `• *${m.label}:* ${m.bills.length} bills | ₹${m.totalBilled.toLocaleString('en-IN')} (Bal: ₹${m.balance.toLocaleString('en-IN')})`),
+      `━━━━━━━━━━━━━━━━━━━━━━━━━`,
+      `🏦 *Bank Details:* CSB BANK | A/c: 003204157368195001 | IFSC: CSBK0000032`,
+      `\n_Kindly arrange payment for pending dues. Thank you!_`
+    ].filter(Boolean).join('\n');
+
+    const cleanPhone = (customer.phone || '').replace(/\D/g, '');
+    const url = cleanPhone.length >= 10
+      ? `https://wa.me/91${cleanPhone.slice(-10)}?text=${encodeURIComponent(lines)}`
+      : `https://wa.me/?text=${encodeURIComponent(lines)}`;
+    api.openExternal(url);
+  };
+
+  return (
+    <div className="fade-in">
+      {/* Top Breadcrumb & Return Button */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18, flexWrap: 'wrap', gap: 10 }}>
+        <button
+          onClick={onBack}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            background: '#FFFFFF',
+            border: '1px solid #CBD5E1',
+            borderRadius: 8,
+            padding: '8px 16px',
+            fontSize: 13,
+            fontWeight: 700,
+            color: '#1E293B',
+            cursor: 'pointer',
+            boxShadow: '0 2px 6px rgba(0,0,0,0.04)'
+          }}
+          className="btn-hover"
+        >
+          <span>← Back to All Customers</span>
+        </button>
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {onNewBillForCustomer && (
+            <button
+              style={{ ...S.btn('primary'), padding: '8px 14px', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              onClick={() => onNewBillForCustomer(customer)}
+              className="btn-hover"
+            >
+              <span>➕ New Bill for {customer.name}</span>
+            </button>
+          )}
+          <button style={{ ...S.btn('whatsapp'), padding: '8px 14px', fontSize: 12 }} onClick={handleWhatsAppStatement} className="btn-hover">
+            💬 WhatsApp Statement
+          </button>
+          <button style={{ ...S.btn('blue'), padding: '8px 14px', fontSize: 12 }} onClick={handlePrintStatement} className="btn-hover">
+            🖨 Print Statement
+          </button>
+        </div>
+      </div>
+
+      {/* Customer Header Profile Banner */}
+      <div style={{ background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 14, padding: '20px 24px', marginBottom: 20, boxShadow: '0 4px 16px rgba(0,0,0,0.04)' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 14, marginBottom: 18 }}>
+          <div>
+            <div style={{ fontSize: 10.5, letterSpacing: 2.5, textTransform: 'uppercase', color: '#2563EB', fontWeight: 800 }}>
+              PARTY ACCOUNT & MONTH-WISE BILLING LEDGER
+            </div>
+            <div style={{ fontSize: 26, fontWeight: 900, color: '#14213D', letterSpacing: 0.3, marginTop: 2 }}>
+              {customer.name}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 12, color: '#475569', fontWeight: 600 }}>
+                GSTIN: <span style={{ color: '#2563EB', fontFamily: 'monospace', fontWeight: 700 }}>{customer.gst || 'Unregistered / None'}</span>
+              </span>
+              {customer.phone && (
+                <span style={{ fontSize: 12, color: '#475569', fontWeight: 600 }}>
+                  • Phone: <span style={{ color: '#0F172A', fontWeight: 700 }}>{customer.phone}</span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div style={{ textAlign: 'right' }}>
+            <span style={{
+              display: 'inline-block',
+              background: totalOutstanding > 0 ? '#FEF2F2' : '#ECFDF5',
+              border: totalOutstanding > 0 ? '1px solid #FECACA' : '1px solid #A7F3D0',
+              color: totalOutstanding > 0 ? '#DC2626' : '#059669',
+              padding: '6px 14px',
+              borderRadius: 20,
+              fontWeight: 800,
+              fontSize: 13
+            }}>
+              {totalOutstanding > 0 ? `⚠️ Outstanding: ${fmtINR(totalOutstanding)}` : '✓ All Bills Settled'}
+            </span>
+          </div>
+        </div>
+
+        {/* Financial KPI Summary Cards */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
+          <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 10, padding: '12px 16px' }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: 1 }}>Total Invoiced</div>
+            <div style={{ fontSize: 20, fontWeight: 900, color: '#14213D', marginTop: 4 }}>{fmtINR(totalBilled)}</div>
+            <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>{customerBills.length} Bill(s) Total</div>
+          </div>
+
+          <div style={{ background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: 10, padding: '12px 16px' }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: '#15803D', textTransform: 'uppercase', letterSpacing: 1 }}>Total Received</div>
+            <div style={{ fontSize: 20, fontWeight: 900, color: '#16A34A', marginTop: 4 }}>{fmtINR(totalPaid)}</div>
+            <div style={{ fontSize: 11, color: '#166534', marginTop: 2 }}>Collected so far</div>
+          </div>
+
+          <div style={{ background: totalOutstanding > 0 ? '#FFF1F2' : '#F0FDF4', border: totalOutstanding > 0 ? '1px solid #FECDD3' : '1px solid #BBF7D0', borderRadius: 10, padding: '12px 16px' }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: totalOutstanding > 0 ? '#BE123C' : '#15803D', textTransform: 'uppercase', letterSpacing: 1 }}>Balance Due</div>
+            <div style={{ fontSize: 20, fontWeight: 900, color: totalOutstanding > 0 ? '#E11D48' : '#16A34A', marginTop: 4 }}>{fmtINR(totalOutstanding)}</div>
+            <div style={{ fontSize: 11, color: totalOutstanding > 0 ? '#9F1239' : '#166534', marginTop: 2 }}>
+              {totalOutstanding > 0 ? 'Pending recovery' : 'Zero outstanding'}
+            </div>
+          </div>
+
+          <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 10, padding: '12px 16px' }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: '#1D4ED8', textTransform: 'uppercase', letterSpacing: 1 }}>Active Months</div>
+            <div style={{ fontSize: 20, fontWeight: 900, color: '#2563EB', marginTop: 4 }}>{monthlyGroups.length} Month(s)</div>
+            <div style={{ fontSize: 11, color: '#1E40AF', marginTop: 2 }}>Billed periods</div>
+          </div>
+        </div>
+      </div>
+
+      {/* Month-by-Month Categorized Visual Breakdown */}
+      {monthlyGroups.length > 0 ? (
+        <div>
+          <div style={{ fontSize: 14, fontWeight: 800, color: '#1E293B', marginBottom: 14, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>📅 Month-Wise Breakdown & Delivery Challan Audit:</span>
+          </div>
+
+          {monthlyGroups.map(m => {
+            const isFullyPaid = m.balance <= 0;
+            return (
+              <div key={m.key} style={{ background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 12, marginBottom: 20, overflow: 'hidden', boxShadow: '0 2px 10px rgba(0,0,0,0.03)' }}>
+                {/* Month Group Header */}
+                <div style={{
+                  background: '#F8FAFC',
+                  borderBottom: '1px solid #E2E8F0',
+                  padding: '12px 20px',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 10
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ fontSize: 18 }}>🗓️</span>
+                    <span style={{ fontSize: 15, fontWeight: 800, color: '#0F172A' }}>{m.label}</span>
+                    <span style={{ background: '#EFF6FF', color: '#2563EB', border: '1px solid #BFDBFE', padding: '2px 8px', borderRadius: 12, fontSize: 11, fontWeight: 700 }}>
+                      {m.bills.length} Bill{m.bills.length > 1 ? 's' : ''}
+                    </span>
+                    <span style={{ fontSize: 13, fontWeight: 700, color: '#334155' }}>
+                      • Total: <span style={{ color: '#14213D' }}>{fmtINR(m.totalBilled)}</span>
+                    </span>
+                  </div>
+
+                  <div>
+                    <span style={{
+                      background: isFullyPaid ? '#ECFDF5' : '#FFFBEB',
+                      color: isFullyPaid ? '#047857' : '#B45309',
+                      border: isFullyPaid ? '1px solid #A7F3D0' : '1px solid #FDE68A',
+                      padding: '3px 10px',
+                      borderRadius: 14,
+                      fontSize: 11.5,
+                      fontWeight: 800
+                    }}>
+                      {isFullyPaid ? '🟢 100% Fully Paid' : `🟠 Pending: ${fmtINR(m.balance)}`}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Table for this Month */}
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+                    <thead>
+                      <tr style={{ background: '#FFFFFF', borderBottom: '1px solid #E2E8F0' }}>
+                        <th style={{ ...S.th, color: '#475569', fontSize: 11.5, background: '#FFFFFF' }}>Bill #</th>
+                        <th style={{ ...S.th, color: '#475569', fontSize: 11.5, background: '#FFFFFF' }}>Date</th>
+                        <th style={{ ...S.th, color: '#475569', fontSize: 11.5, background: '#FFFFFF' }}>Delivery Challans</th>
+                        <th style={{ ...S.th, color: '#475569', fontSize: 11.5, background: '#FFFFFF' }}>Items / Variety Summary</th>
+                        <th style={{ ...S.th, color: '#475569', fontSize: 11.5, background: '#FFFFFF' }}>Net Amount</th>
+                        <th style={{ ...S.th, color: '#475569', fontSize: 11.5, background: '#FFFFFF' }}>Drive PDF</th>
+                        <th style={{ ...S.th, color: '#475569', fontSize: 11.5, background: '#FFFFFF', textAlign: 'right' }}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {m.bills.map((b, bIdx) => {
+                        const fin = getBillFinancials(b);
+                        const isRowEven = bIdx % 2 === 0;
+
+                        // Extract Delivery Challans
+                        const delNos = Array.from(new Set(
+                          (b.items || [])
+                            .map(it => String(it.delNo || '').trim())
+                            .filter(d => d && d !== '-' && d !== '"')
+                        ));
+
+                        // Extract Variety / Counts summary
+                        const varieties = Array.from(new Set(
+                          (b.items || [])
+                            .map(it => [it.count, it.variety].filter(Boolean).join(' ').trim())
+                            .filter(Boolean)
+                        ));
+                        const varietySummary = varieties.length > 0
+                          ? (varieties.slice(0, 3).join(', ') + (varieties.length > 3 ? ` +${varieties.length - 3} more` : ''))
+                          : '—';
+                        const totalRows = b.items?.length || 0;
+
+                        return (
+                          <tr key={b.id} style={{ background: isRowEven ? '#FFFFFF' : '#F8FAFC', borderBottom: '1px solid #F1F5F9' }}>
+                            {/* Bill # */}
+                            <td style={{ ...S.td, fontWeight: 800, color: '#2563EB', fontSize: 13 }}>
+                              #{b.billNo}
+                            </td>
+
+                            {/* Date */}
+                            <td style={{ ...S.td, fontSize: 12, color: '#475569', whiteSpace: 'nowrap' }}>
+                              {b.date || '—'}
+                            </td>
+
+                            {/* Delivery Challans */}
+                            <td style={{ ...S.td, fontSize: 12 }}>
+                              {delNos.length > 0 ? (
+                                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                                  {delNos.map(d => (
+                                    <span key={d} style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', color: '#1D4ED8', padding: '1px 6px', borderRadius: 4, fontSize: 11, fontWeight: 700 }}>
+                                      Del: {d}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span style={{ color: '#94A3B8', fontSize: 12 }}>—</span>
+                              )}
+                            </td>
+
+                            {/* Items / Variety Summary */}
+                            <td style={{ ...S.td, maxWidth: 280 }} title={varieties.join(', ')}>
+                              <div style={{ fontSize: 12.5, fontWeight: 600, color: '#1E293B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {varietySummary}
+                              </div>
+                              <div style={{ fontSize: 11, color: '#64748B' }}>
+                                {totalRows} row{totalRows > 1 ? 's' : ''} listed
+                              </div>
+                            </td>
+
+                            {/* Net Amount & Paid Status */}
+                            <td style={{ ...S.td, whiteSpace: 'nowrap' }}>
+                              <div style={{ fontWeight: 800, fontSize: 13.5, color: '#0F172A' }}>
+                                {fmtINR(b.netAmount)}
+                              </div>
+                              <div style={{ fontSize: 11, fontWeight: 700, color: fin.balance <= 0 ? '#16A34A' : '#DC2626' }}>
+                                {fin.balance <= 0 ? '✓ Paid' : `Bal: ${fmtINR(fin.balance)}`}
+                              </div>
+                            </td>
+
+                            {/* Google Drive PDF Link */}
+                            <td style={{ ...S.td, whiteSpace: 'nowrap' }}>
+                              {b.driveUrl ? (
+                                <button
+                                  onClick={() => api.openExternal(b.driveUrl)}
+                                  style={{
+                                    background: '#ECFDF5',
+                                    border: '1px solid #A7F3D0',
+                                    color: '#065F46',
+                                    padding: '4px 9px',
+                                    borderRadius: 6,
+                                    fontSize: 11,
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 4
+                                  }}
+                                  className="btn-hover"
+                                  title="Open PDF directly in Google Drive"
+                                >
+                                  <span>☁ Drive PDF</span>
+                                  <span style={{ fontSize: 9.5 }}>↗</span>
+                                </button>
+                              ) : (
+                                <span style={{ fontSize: 11, color: '#94A3B8', fontWeight: 500 }}>Local only</span>
+                              )}
+                            </td>
+
+                            {/* Actions */}
+                            <td style={{ ...S.td, textAlign: 'right', whiteSpace: 'nowrap' }}>
+                              <div style={{ display: 'inline-flex', gap: 6 }}>
+                                <button
+                                  style={{ ...S.btn('blue'), padding: '4px 8px', fontSize: 11 }}
+                                  onClick={() => api.printBill(generateBillHTML(b, company))}
+                                  title="Print this invoice"
+                                  className="btn-hover"
+                                >
+                                  🖨 Print
+                                </button>
+                                <button
+                                  style={{ ...S.btn('secondary'), padding: '4px 8px', fontSize: 11 }}
+                                  onClick={() => onEditBill(b)}
+                                  title="Edit this invoice"
+                                  className="btn-hover"
+                                >
+                                  ✎ Edit
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        /* Empty State for Customers with 0 Bills */
+        <div style={{ background: '#FFFFFF', border: '1px dashed #CBD5E1', borderRadius: 14, padding: '40px 24px', textAlign: 'center' }}>
+          <div style={{ fontSize: 36, marginBottom: 10 }}>🧾</div>
+          <div style={{ fontSize: 16, fontWeight: 800, color: '#1E293B', marginBottom: 6 }}>
+            No Bills Created Yet for {customer.name}
+          </div>
+          <div style={{ fontSize: 12.5, color: '#64748B', maxWidth: 440, margin: '0 auto 18px', lineHeight: 1.5 }}>
+            This party is saved in your customer directory, but no invoices have been generated for them so far.
+          </div>
+          {onNewBillForCustomer && (
+            <button
+              style={{ ...S.btn('primary'), padding: '9px 18px', fontSize: 12.5 }}
+              onClick={() => onNewBillForCustomer(customer)}
+              className="btn-hover"
+            >
+              ➕ Create First Bill for {customer.name}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CustomersPage({ customers, bills, setCustomers, onShowLedger, onEditBill, onNewBillForCustomer, company }) {
+  const [selectedCustomer, setSelectedCustomer] = useState(null);
   const [nm, setNm]         = useState('');
   const [gst, setGst]       = useState('');
   const [phone, setPhone]   = useState('');
   const [search, setSearch] = useState('');
+
+  if (selectedCustomer) {
+    return (
+      <CustomerMonthWiseBillsView
+        customer={selectedCustomer}
+        bills={bills}
+        onBack={() => setSelectedCustomer(null)}
+        onEditBill={onEditBill}
+        onNewBillForCustomer={onNewBillForCustomer}
+        company={company}
+      />
+    );
+  }
 
   const add = async () => {
     if (!nm.trim()) return;
@@ -4418,14 +4920,46 @@ function CustomersPage({ customers, bills, setCustomers, onShowLedger }) {
               return (
                 <tr key={c.id}>
                   <td style={{ ...S.td, color:C.textMuted, fontSize:11 }}>{i+1}</td>
-                  <td style={{ ...S.td, fontWeight:700, color:C.gold }}>{c.name}</td>
+                  <td
+                    style={{ ...S.td, fontWeight:700, color:C.gold, cursor:'pointer' }}
+                    onClick={()=>setSelectedCustomer(c)}
+                    title={`Click to view month-wise breakdown for ${c.name}`}
+                  >
+                    <span>{c.name}</span>
+                    <span style={{ fontSize:10.5, color:C.blue, marginLeft:6 }}>➔</span>
+                  </td>
                   <td style={{ ...S.td, fontSize:11, color:C.textMuted, fontFamily:'monospace' }}>{c.gst||'—'}</td>
                   <td style={{ ...S.td, fontSize:12, color:C.blue }}>{c.phone||'—'}</td>
-                  <td style={S.td}><span style={S.badge(cb.length>0?'blue':'orange')}>{cb.length} bills</span></td>
+                  <td style={S.td}>
+                    <button
+                      onClick={()=>setSelectedCustomer(c)}
+                      style={{
+                        background: cb.length > 0 ? '#EFF6FF' : '#F8FAFC',
+                        border: cb.length > 0 ? '1px solid #BFDBFE' : '1px solid #E2E8F0',
+                        color: cb.length > 0 ? '#1D4ED8' : '#64748B',
+                        padding: '4px 10px',
+                        borderRadius: 16,
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        transition: 'all 0.15s ease'
+                      }}
+                      className="btn-hover"
+                      title={`Click to view month-wise breakdown of ${cb.length} bills`}
+                    >
+                      <span>🧾 {cb.length} bills</span>
+                      <span style={{ fontSize: 9.5, opacity: 0.8 }}>➔</span>
+                    </button>
+                  </td>
                   <td style={{ ...S.td, fontWeight:700, color:due>0?C.red:C.green }}>{fmtINR(due)}</td>
                   <td style={{ ...S.td, textAlign:'right' }}>
                     <div style={{ display:'inline-flex', gap:6 }}>
-                      <button style={{ ...S.btn('blue'), padding:'4px 10px', fontSize:10 }} onClick={()=>onShowLedger(c)}>👤 Statement / Ledger</button>
+                      <button style={{ ...S.btn('blue'), padding:'4px 10px', fontSize:10 }} onClick={()=>setSelectedCustomer(c)} title="View Month-Wise Statement">
+                        👤 Statement
+                      </button>
                       <button style={{ ...S.btn('danger'), padding:'4px 10px', fontSize:10 }} onClick={()=>remove(c.id)}>✕</button>
                     </div>
                   </td>
@@ -4438,7 +4972,6 @@ function CustomersPage({ customers, bills, setCustomers, onShowLedger }) {
     </div>
   );
 }
-
 // ── SETTINGS PAGE ─────────────────────────────────────────────────────────────
 function SettingsPage({ countMap, setCountMap, driveConnected, onDriveConnect, onDriveDisconnect, folderId, setFolderId, company, setCompany, bills, setBills, customers, setCustomers, syncingAll, syncAllBills }) {
   const [newCount, setNewCount]     = useState('');

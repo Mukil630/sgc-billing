@@ -9,10 +9,12 @@ const path = require('path');
 const dotenv = require('dotenv');
 
 const FALLBACK_MODELS = [
+  'gemini-3.1-flash-lite',
   'gemini-flash-lite-latest',
+  'gemini-3.5-flash-lite',
+  'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite-preview',
   'gemini-3.6-flash',
-  'gemini-3.7-flash',
-  'gemini-3.5-flash',
   'gemini-3.8-flash'
 ];
 
@@ -185,13 +187,19 @@ Extraction Rules:
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(20000)
       });
 
       if (!response.ok) {
         const errorText = await response.text();
         console.warn(`[AI-Scanner] Model ${modelName} returned HTTP ${response.status}: ${errorText.slice(0, 150)}`);
         lastError = new Error(`HTTP ${response.status} from ${modelName}`);
+
+        // If rate limit or server high load, pause briefly before next model
+        if (response.status === 503 || response.status === 429) {
+          await new Promise(r => setTimeout(r, 1200));
+        }
         continue; // Try fallback model
       }
 
@@ -241,12 +249,21 @@ Extraction Rules:
     } catch (err) {
       console.warn(`[AI-Scanner] Error calling ${modelName}:`, err.message);
       lastError = err;
+      // Brief pause if aborted or network timeout before switching models
+      await new Promise(r => setTimeout(r, 800));
     }
+  }
+
+  let friendlyMsg = lastError ? lastError.message : 'All Gemini Vision models failed.';
+  if (friendlyMsg.includes('503')) {
+    friendlyMsg = 'Google AI Vision server-la temporary traffic spike (HTTP 503). Oru 10 seconds wait panni thirumba "Scanning Note" click pannunga maplaa!';
+  } else if (friendlyMsg.includes('429')) {
+    friendlyMsg = 'Google AI request rate limit hit (HTTP 429). Konjam seconds gap vittu thirumba scan pannunga maplaa!';
   }
 
   return {
     success: false,
-    error: lastError ? lastError.message : 'All Gemini Vision models failed.'
+    error: friendlyMsg
   };
 }
 
