@@ -5,6 +5,7 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const dotenv = require('dotenv');
 
@@ -24,11 +25,14 @@ const FALLBACK_MODELS = [
 function getGeminiApiKey() {
   if (process.env.GEMINI_API_KEY) return process.env.GEMINI_API_KEY;
 
+  const homeDir = os.homedir();
   const candidates = [
     path.join(__dirname, '.env'),
-    'C:\\Users\\mukil\\jarvis-core\\.env',
-    path.join(process.env.USERPROFILE || '', 'jarvis-core', '.env')
-  ];
+    path.join(homeDir, 'jarvis-core', '.env'),
+    path.resolve(__dirname, '..', 'jarvis-core', '.env'),
+    process.env.HOME ? path.join(process.env.HOME, 'jarvis-core', '.env') : null,
+    process.env.USERPROFILE ? path.join(process.env.USERPROFILE, 'jarvis-core', '.env') : null
+  ].filter(Boolean);
 
   for (const c of candidates) {
     if (fs.existsSync(c)) {

@@ -1,10 +1,13 @@
 const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const Store = require('electron-store');
 
 // Prevent GPU crash on Windows
 app.disableHardwareAcceleration();
+// Force Indian English locale (DD/MM/YYYY) across Electron & Chromium pickers
+app.commandLine.appendSwitch('lang', 'en-IN');
 
 const store = new Store({ name: 'sgc-billing-data' });
 
@@ -12,7 +15,7 @@ let mainWindow;
 
 // ── CREATE WINDOW ─────────────────────────────────────────────────────────────
 function createWindow() {
-  const iconPath = path.join(__dirname, 'assets', 'icon.ico');
+  const iconPath = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
@@ -53,9 +56,10 @@ app.on('activate', () => { if (!mainWindow) createWindow(); });
 
 // ── DATA STORE IPC ────────────────────────────────────────────────────────────
 function mirrorStoreToJarvis(key, value) {
+  const jarvisCoreDir = path.join(os.homedir(), 'jarvis-core');
   const targetPaths = [
-    path.join('C:', 'Users', 'mukil', 'jarvis-core', 'storage', 'memory', 'sgc-billing-data.json'),
-    path.join('C:', 'Users', 'mukil', 'jarvis-core', 'storage', 'bills', 'sgc-billing-data.json'),
+    path.join(jarvisCoreDir, 'storage', 'memory', 'sgc-billing-data.json'),
+    path.join(jarvisCoreDir, 'storage', 'bills', 'sgc-billing-data.json'),
   ];
   for (const p of targetPaths) {
     try {
@@ -68,15 +72,103 @@ function mirrorStoreToJarvis(key, value) {
   }
 }
 
+const { syncCloudDatabase } = require('./cloud_db_sync.js');
+
+let cloudSyncInFlight = false;
+let cloudSyncTimer = null;
+
+async function runCloudDbSync(reason = 'auto') {
+  if (cloudSyncInFlight) return { success: true, skipped: true };
+  const client = getDriveClient();
+  if (!client || !client.oAuth2Client) {
+    return { success: false, error: 'Google Drive not authenticated' };
+  }
+  cloudSyncInFlight = true;
+  try {
+    try {
+      const at = await client.oAuth2Client.getAccessToken();
+      if (!at || !at.token) return { success: false, error: 'No Drive access token' };
+    } catch (tokErr) {
+      return { success: false, error: tokErr.message };
+    }
+
+    const res = await syncCloudDatabase({
+      drive: client.drive,
+      folderId: MAIN_BILLS_FOLDER_ID,
+      store,
+      onLocalUpdated: (merged) => {
+        mirrorStoreToJarvis('sgc-bills', merged.bills);
+        if (merged.customers && merged.customers.length > 0) mirrorStoreToJarvis('sgc-customers', merged.customers);
+        if (merged.countMap && merged.countMap.length > 0) mirrorStoreToJarvis('sgc-countmap', merged.countMap);
+        if (merged.company) mirrorStoreToJarvis('sgc-company-profile', merged.company);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('bills-updated', merged.bills);
+          mainWindow.webContents.send('cloud-state-updated', merged);
+        }
+      },
+    });
+    if (res.localChanged || res.remoteChanged) {
+      console.log(`[Cloud-DB-Sync:${reason}] Synced ${res.totalBills} bills (localChanged=${res.localChanged}, remoteChanged=${res.remoteChanged})`);
+    }
+    return res;
+  } catch (err) {
+    console.warn(`[Cloud-DB-Sync:${reason}] Sync error:`, err.message);
+    return { success: false, error: err.message };
+  } finally {
+    cloudSyncInFlight = false;
+  }
+}
+
+function scheduleCloudDbSync(reason = 'local-change', delayMs = 2000) {
+  if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
+  cloudSyncTimer = setTimeout(() => {
+    cloudSyncTimer = null;
+    runCloudDbSync(reason).catch(() => {});
+  }, delayMs);
+}
+
+const SYNCED_STORE_KEYS = new Set(['sgc-bills', 'sgc-customers', 'sgc-countmap', 'sgc-company-profile']);
+
 ipcMain.handle('store-get', async (_, key) => {
   if (key === 'drive-folder-id') return '11KMBP0HHa2AFl30zjL8-a_-BQk9MgWM9';
   return store.get(key, null);
 });
 
 ipcMain.handle('store-set', async (_, key, value) => {
+  // Track bill deletions via tombstones so deleted bills sync across Windows & Linux
+  if (key === 'sgc-bills' && Array.isArray(value)) {
+    const prevBills = store.get('sgc-bills', []) || [];
+    const nextIds = new Set(value.map(b => b && b.id).filter(Boolean));
+    const deletedMap = { ...(store.get('sgc-deleted-bills', {}) || {}) };
+    const nowIso = new Date().toISOString();
+    let delChanged = false;
+    for (const pb of prevBills) {
+      if (pb && pb.id && !nextIds.has(pb.id)) {
+        deletedMap[pb.id] = nowIso;
+        delChanged = true;
+      }
+    }
+    for (const id of nextIds) {
+      if (deletedMap[id]) {
+        delete deletedMap[id];
+        delChanged = true;
+      }
+    }
+    if (delChanged) {
+      store.set('sgc-deleted-bills', deletedMap);
+    }
+  }
+
   store.set(key, value);
   mirrorStoreToJarvis(key, value);
+  if (SYNCED_STORE_KEYS.has(key)) {
+    scheduleCloudDbSync(`store-set:${key}`);
+  }
   return true;
+});
+
+ipcMain.handle('sync-cloud-db', async () => {
+  return await runCloudDbSync('ipc-manual');
 });
 
 // ── GOOGLE DRIVE VAULT FOLDERS ───────────────────────────────────────────────────
@@ -102,7 +194,7 @@ function getDriveClient() {
   let clientSecret = store.get('google-client-secret', null);
 
   // Auto-fallback: Load directly from JARVIS Master Vault if missing or not configured
-  const vaultTokenPath = path.join('C:', 'Users', 'mukil', 'jarvis-core', 'storage', 'vault', 'google_drive_token.json');
+  const vaultTokenPath = path.join(os.homedir(), 'jarvis-core', 'storage', 'vault', 'google_drive_token.json');
   if ((!tokens || !tokens.refresh_token) && fs.existsSync(vaultTokenPath)) {
     try {
       const v = JSON.parse(fs.readFileSync(vaultTokenPath, 'utf8'));
@@ -684,9 +776,11 @@ ipcMain.handle('generate-month-end-auditor-pdf', async (_, payload = {}) => {
 
     fs.writeFileSync(localFilePath, pdfBuffer);
 
-    // Also mirror to jarvis-core storage reports directory
-    const jarvisReportsDir = 'C:\\Users\\mukil\\jarvis-core\\storage\\reports';
-    if (fs.existsSync('C:\\Users\\mukil\\jarvis-core\\storage')) {
+    // Also mirror to jarvis-core storage reports directory (cross-platform)
+    const osMod = require('os');
+    const jarvisStorageDir = path.join(osMod.homedir(), 'jarvis-core', 'storage');
+    const jarvisReportsDir = path.join(jarvisStorageDir, 'reports');
+    if (fs.existsSync(jarvisStorageDir)) {
       if (!fs.existsSync(jarvisReportsDir)) {
         try { fs.mkdirSync(jarvisReportsDir, { recursive: true }); } catch (_) {}
       }
@@ -810,6 +904,9 @@ async function runAutonomousBackgroundSync() {
       return;
     }
 
+    // 0. 2-Way Google Drive Cloud DB Sync (pulls bills from Windows/other PCs + pushes local changes)
+    await runCloudDbSync('daemon');
+
     // 1. Ensure current month folder exists in all vaults
     const currentMonthFolder = getMonthFolderName(new Date().toISOString());
     for (const parentId of VAULT_FOLDERS) {
@@ -870,6 +967,7 @@ async function runAutonomousBackgroundSync() {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('bills-updated', freshBills);
       }
+      await runCloudDbSync('post-pdf-sync');
     }
 
     // 3. Autonomous Month-1st Auditor Book Auto-Dispatch
@@ -949,7 +1047,8 @@ async function runAutonomousBackgroundSync() {
   }
 }
 
-// Start autonomous daemon 10s after startup, then every 3 minutes
+// Initial cloud DB sync 3s after startup, full daemon at 10s then every 3 minutes
+setTimeout(() => runCloudDbSync('startup'), 3000);
 setTimeout(runAutonomousBackgroundSync, 10000);
 setInterval(runAutonomousBackgroundSync, 180000);
 
@@ -1014,6 +1113,12 @@ ipcMain.handle('delete-bill-from-drive', async (_, { billData }) => {
           errors.push(`File ${fileId}: ${delErr.message}`);
         }
       }
+    }
+    if (billData && billData.id) {
+      const deletedMap = { ...(store.get('sgc-deleted-bills', {}) || {}) };
+      deletedMap[billData.id] = new Date().toISOString();
+      store.set('sgc-deleted-bills', deletedMap);
+      scheduleCloudDbSync('delete-bill');
     }
     return { success: true, deleted, errors };
   } catch (err) {
@@ -1318,7 +1423,7 @@ ipcMain.handle('google-auth-start', async (_, clientSecretData) => {
             const { tokens } = await oAuth2Client.getToken(code);
             store.set('google-tokens', tokens);
 
-            const vaultTokenPath = path.join('C:', 'Users', 'mukil', 'jarvis-core', 'storage', 'vault', 'google_drive_token.json');
+            const vaultTokenPath = path.join(os.homedir(), 'jarvis-core', 'storage', 'vault', 'google_drive_token.json');
             try {
               fs.writeFileSync(vaultTokenPath, JSON.stringify({
                 token: tokens.access_token,
@@ -1401,7 +1506,7 @@ ipcMain.handle('google-auth-exchange', async (_, authCode) => {
     const { tokens } = await oAuth2Client.getToken(authCode.trim());
     store.set('google-tokens', tokens);
 
-    const vaultTokenPath = path.join('C:', 'Users', 'mukil', 'jarvis-core', 'storage', 'vault', 'google_drive_token.json');
+    const vaultTokenPath = path.join(os.homedir(), 'jarvis-core', 'storage', 'vault', 'google_drive_token.json');
     try {
       fs.writeFileSync(vaultTokenPath, JSON.stringify({
         token: tokens.access_token,

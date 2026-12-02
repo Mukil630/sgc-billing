@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en-IN">
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
@@ -157,6 +157,8 @@ const api = window.electronAPI || {
   googleAuthExchange: async () => ({ success: false, error: 'Google Drive sync is available in Electron Desktop app' }),
   googleAuthStatus: async () => ({ connected: false }),
   googleAuthDisconnect: async () => ({ success: true }),
+  syncCloudDb: async () => ({ success: false, error: 'Cloud DB sync requires Electron desktop app' }),
+  onCloudStateUpdated: () => {},
   openExternal: async (url) => window.open(url, '_blank'),
   printBill: async (html) => {
     const printWin = window.open('', '_blank', 'width=900,height=800');
@@ -232,6 +234,124 @@ const getLocalDateString = (d = new Date()) => {
 };
 const today  = () => getLocalDateString();
 
+// Display ISO YYYY-MM-DD as Indian DD/MM/YYYY
+const fmtDate = (iso) => {
+  if (!iso) return '';
+  const str = String(iso).trim();
+  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  return str;
+};
+
+// Parse user-entered DD/MM/YYYY (or DD-MM-YYYY) back to ISO YYYY-MM-DD
+const parseDMYToISO = (text) => {
+  if (!text) return null;
+  const clean = String(text).trim();
+  const m = clean.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{4})$/);
+  if (!m) return null;
+  const dd = parseInt(m[1], 10);
+  const mm = parseInt(m[2], 10);
+  const yyyy = parseInt(m[3], 10);
+  if (mm < 1 || mm > 12 || dd < 1 || dd > 31 || yyyy < 1900 || yyyy > 2100) return null;
+  const dt = new Date(yyyy, mm - 1, dd);
+  if (dt.getFullYear() !== yyyy || dt.getMonth() !== mm - 1 || dt.getDate() !== dd) return null;
+  return `${yyyy}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+};
+
+// Cross-platform Indian DD/MM/YYYY date input with native calendar picker
+function DateInputDMY({ value, onChange, style = {} }) {
+  const [text, setText] = useState(fmtDate(value));
+  const nativeRef = useRef(null);
+
+  useEffect(() => {
+    setText(fmtDate(value));
+  }, [value]);
+
+  const handleTextChange = (e) => {
+    const val = e.target.value;
+    setText(val);
+    const iso = parseDMYToISO(val);
+    if (iso) onChange(iso);
+  };
+
+  const handleBlur = () => {
+    const iso = parseDMYToISO(text);
+    if (iso) {
+      onChange(iso);
+      setText(fmtDate(iso));
+    } else {
+      setText(fmtDate(value));
+    }
+  };
+
+  const openPicker = () => {
+    if (!nativeRef.current) return;
+    if (typeof nativeRef.current.showPicker === 'function') {
+      try { nativeRef.current.showPicker(); return; } catch (_) {}
+    }
+    nativeRef.current.focus();
+    nativeRef.current.click();
+  };
+
+  return (
+    <div style={{ position: 'relative', display: 'flex', alignItems: 'center', width: '100%' }}>
+      <input
+        type="text"
+        value={text}
+        onChange={handleTextChange}
+        onBlur={handleBlur}
+        placeholder="DD/MM/YYYY"
+        title="Date format: DD/MM/YYYY"
+        style={{ ...style, paddingRight: 32, ...(style.textAlign === 'center' ? { paddingLeft: 32 } : {}) }}
+      />
+      <input
+        ref={nativeRef}
+        type="date"
+        value={value || ''}
+        onChange={e => { if (e.target.value) onChange(e.target.value); }}
+        tabIndex={-1}
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          right: 6,
+          top: '50%',
+          transform: 'translateY(-50%)',
+          width: 22,
+          height: 22,
+          opacity: 0,
+          pointerEvents: 'none'
+        }}
+      />
+      <button
+        type="button"
+        onClick={openPicker}
+        title="Open Calendar"
+        style={{
+          position: 'absolute',
+          right: 6,
+          top: '50%',
+          transform: 'translateY(-50%)',
+          background: 'transparent',
+          border: 'none',
+          cursor: 'pointer',
+          padding: 2,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: '#475569'
+        }}
+      >
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+          <line x1="16" y1="2" x2="16" y2="6"></line>
+          <line x1="8" y1="2" x2="8" y2="6"></line>
+          <line x1="3" y1="10" x2="21" y2="10"></line>
+        </svg>
+      </button>
+    </div>
+  );
+}
+
 const getMonthKey = (d = new Date()) => {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -243,6 +363,12 @@ const getRelativeMonthKey = (offsetMonths = 0, baseDate = new Date()) => {
   const y = target.getFullYear();
   const m = String(target.getMonth() + 1).padStart(2, '0');
   return `${y}-${m}`;
+};
+
+const getPrevMonthKey = (ym) => {
+  if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return getRelativeMonthKey(-1);
+  const [y, m] = ym.split('-').map(Number);
+  return getRelativeMonthKey(-1, new Date(y, m - 1, 15));
 };
 
 const getMonthLabel = (ym) => {
@@ -290,6 +416,21 @@ function calcAmount(kattu, kazhi, rate, count, countMap) {
   const kazhiDiv = mapping && Number(mapping.kazhi) ? Number(mapping.kazhi) : 0;
   if (!kazhiDiv) return k * r + kz * r;
   return (k * r) + (kz * (r / kazhiDiv));
+}
+
+function calcBillTotals(items) {
+  const subPaise = (items || []).reduce((s, i) => s + Math.round((parseFloat(i.amount) || 0) * 100), 0);
+  const sub = subPaise / 100;
+  const cgstPaise = Math.round((subPaise * 25) / 1000);
+  const sgstPaise = Math.round((subPaise * 25) / 1000);
+  const cgst = cgstPaise / 100;
+  const sgst = sgstPaise / 100;
+  const rawNetPaise = subPaise + cgstPaise + sgstPaise;
+  const rawNet = rawNetPaise / 100;
+  const net = Math.floor(rawNetPaise / 100);
+  const roundedPaise = (net * 100) - rawNetPaise;
+  const rounded = roundedPaise === 0 ? 0 : roundedPaise / 100;
+  return { sub, cgst, sgst, rawNet, net, rounded };
 }
 
 function getEffective(items, idx, field) {
@@ -416,12 +557,7 @@ function generateBillHTML(bill, company = DEFAULT_COMPANY) {
     _delNo: getEffective(bill.items, idx, 'delNo'),
     _poNo:  getEffective(bill.items, idx, 'poNo'),
   }));
-  const sub    = resolved.reduce((s, i) => s + Number(i.amount || 0), 0);
-  const cgst   = sub * 0.025;
-  const sgst   = sub * 0.025;
-  const rawNet = sub + cgst + sgst;
-  const net    = Math.round(rawNet);
-  const rounded = net - rawNet;
+  const { sub, cgst, sgst, rawNet, net, rounded } = calcBillTotals(resolved);
   const ROWS   = 18;
 
   const rowsHTML = resolved.map((it, i) => `
@@ -450,7 +586,7 @@ function generateBillHTML(bill, company = DEFAULT_COMPANY) {
   }
 
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en-IN">
 <head>
 <meta charset="UTF-8"/>
 <title>Bill #${bill.billNo} — ${bill.customer||'Customer'}</title>
@@ -477,7 +613,7 @@ function generateBillHTML(bill, company = DEFAULT_COMPANY) {
       <div style="background:#1a3a6b;color:#fff;font-weight:bold;font-size:12px;letter-spacing:2px;padding:5px 8px;margin-bottom:8px">GST TAX INVOICE</div>
       <table style="width:100%;border-collapse:collapse;font-size:12px"><tbody>
         <tr><td style="text-align:left;padding:4px 6px;font-weight:bold">Bill No. :</td><td style="text-align:right;padding:4px 6px;font-weight:bold;font-size:16px">${bill.billNo}</td></tr>
-        <tr><td style="text-align:left;padding:4px 6px;font-weight:bold;border-top:1px solid #ccc">Date :</td><td style="text-align:right;padding:4px 6px;border-top:1px solid #ccc">${bill.date}</td></tr>
+        <tr><td style="text-align:left;padding:4px 6px;font-weight:bold;border-top:1px solid #ccc">Date :</td><td style="text-align:right;padding:4px 6px;border-top:1px solid #ccc">${fmtDate(bill.date)}</td></tr>
       </tbody></table>
     </td>
   </tr></tbody></table>
@@ -553,7 +689,7 @@ function generateCustomerStatementHTML(customer, customerBills, company = DEFAUL
     return `
       <tr style="background:${idx%2===0?'#fff':'#f5f9ff'}">
         <td style="border:1px solid #ccd;padding:6px 8px;text-align:center">${idx+1}</td>
-        <td style="border:1px solid #ccd;padding:6px 8px;text-align:center">${b.date}</td>
+        <td style="border:1px solid #ccd;padding:6px 8px;text-align:center">${fmtDate(b.date)}</td>
         <td style="border:1px solid #ccd;padding:6px 8px;font-weight:bold;text-align:center">#${b.billNo}</td>
         <td style="border:1px solid #ccd;padding:6px 8px;text-align:right">${fmtINR(b.netAmount)}</td>
         <td style="border:1px solid #ccd;padding:6px 8px;text-align:right;color:#1a6b2a">${fmtINR(fin.totalPaid)}</td>
@@ -568,7 +704,7 @@ function generateCustomerStatementHTML(customer, customerBills, company = DEFAUL
   const netDue      = Math.max(0, totalBilled - totalPaid);
 
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en-IN">
 <head>
 <meta charset="UTF-8"/>
 <title>Statement — ${customer.name}</title>
@@ -652,7 +788,7 @@ function getWhatsAppShareUrl(bill, phone = '', driveUrl = '') {
     `🧾 *SRI GANAPATHI COLOURS — GST INVOICE*`,
     `━━━━━━━━━━━━━━━━━━━━━━`,
     `*Bill No:* #${bill.billNo}`,
-    `*Date:* ${bill.date}`,
+    `*Date:* ${fmtDate(bill.date)}`,
     `*Customer:* ${bill.customer}`,
     bill.partyGst ? `*Party GST:* ${bill.partyGst}` : '',
     `*Net Amount:* ₹${Number(bill.netAmount||0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`,
@@ -688,7 +824,7 @@ function exportBillsToCSV(bills) {
     const totalKazhi = (b.items||[]).reduce((s,it)=>s+Number(it.kazhi||0),0);
     return [
       i + 1,
-      `"${b.date || ''}"`,
+      `"${fmtDate(b.date)}"`,
       `"${b.billNo || ''}"`,
       `"${(b.customer || '').replace(/"/g, '""')}"`,
       `"${(b.partyGst || '').replace(/"/g, '""')}"`,
@@ -700,7 +836,7 @@ function exportBillsToCSV(bills) {
       fmt(b.cgst),
       "2.50%",
       fmt(b.sgst),
-      fmt(b.netAmount - (b.subtotal + b.cgst + b.sgst)),
+      fmt((() => { const r = Math.round((Number(b.netAmount || 0) - (Number(b.subtotal || 0) + Number(b.cgst || 0) + Number(b.sgst || 0))) * 100) / 100; return r === 0 ? 0 : r; })()),
       fmt(b.netAmount),
       `"${fin.computedStatus.toUpperCase()}"`,
       fmt(fin.totalPaid),
@@ -925,20 +1061,22 @@ function DonutChart({ cgst = 0, sgst = 0, total = 0, size = 140 }) {
   );
 }
 
-function AnimatedCounter({ value, duration = 800, isCurrency = false, prefix = '', suffix = '' }) {
-  const [displayVal, setDisplayVal] = useState(0);
+function AnimatedCounter({ value, duration = 600, isCurrency = false, prefix = '', suffix = '' }) {
   const targetVal = typeof value === 'number' ? value : (parseFloat(String(value).replace(/[^0-9.-]+/g, '')) || 0);
+  const [displayVal, setDisplayVal] = useState(targetVal);
+  const latestValRef = useRef(targetVal);
 
   useEffect(() => {
     let startTimestamp = null;
-    const startVal = displayVal;
+    const startVal = latestValRef.current;
     let animId;
 
     const step = (timestamp) => {
       if (!startTimestamp) startTimestamp = timestamp;
       const progress = Math.min((timestamp - startTimestamp) / duration, 1);
       const ease = 1 - Math.pow(1 - progress, 3);
-      const current = Math.round(startVal + (targetVal - startVal) * ease);
+      const current = progress >= 1 ? targetVal : (startVal + (targetVal - startVal) * ease);
+      latestValRef.current = current;
       setDisplayVal(current);
 
       if (progress < 1) {
@@ -953,7 +1091,7 @@ function AnimatedCounter({ value, duration = 800, isCurrency = false, prefix = '
   if (isCurrency) {
     return <span>{fmtINR(displayVal)}</span>;
   }
-  return <span>{prefix}{displayVal.toLocaleString('en-IN')}{suffix}</span>;
+  return <span>{prefix}{Math.round(displayVal).toLocaleString('en-IN')}{suffix}</span>;
 }
 
 function AutocompleteInput({ value = '', options = [], onChange, onSelect, placeholder, style, renderItem }) {
@@ -1091,7 +1229,7 @@ function PaymentModal({ bill, onConfirm, onCancel }) {
                 <div key={h.id || i} style={{ display:'flex', justifyContent:'space-between', alignItems:'center', padding:'6px 8px', borderBottom:'1px solid #E2E8F0', fontSize:12 }}>
                   <div>
                     <span style={{ color:C.gold, fontWeight:700 }}>{fmtINR(h.amount)}</span>
-                    <span style={{ color:C.textMuted, marginLeft:8, fontSize:11 }}>({h.date} • {h.mode})</span>
+                    <span style={{ color:C.textMuted, marginLeft:8, fontSize:11 }}>({fmtDate(h.date)} • {h.mode})</span>
                   </div>
                   <button style={{ background:'none', border:'none', color:C.red, cursor:'pointer', fontSize:12 }} onClick={()=>handleDeleteHistory(h.id)}>✕</button>
                 </div>
@@ -1108,7 +1246,7 @@ function PaymentModal({ bill, onConfirm, onCancel }) {
           </div>
           <div>
             <label style={S.label}>Payment Date</label>
-            <input style={S.input} type="date" value={payDate} onChange={e=>setPayDate(e.target.value)} />
+            <DateInputDMY style={S.input} value={payDate} onChange={v=>setPayDate(v)} />
           </div>
         </div>
 
@@ -1230,7 +1368,7 @@ function CustomerLedgerModal({ customer, bills, onClose, onEditBill, company }) 
                 return (
                   <tr key={b.id}>
                     <td style={{ ...S.td, fontWeight:700, color:C.gold }}>#{b.billNo}</td>
-                    <td style={{ ...S.td, color:C.textMuted }}>{b.date}</td>
+                    <td style={{ ...S.td, color:C.textMuted }}>{fmtDate(b.date)}</td>
                     <td style={{ ...S.td, fontWeight:700 }}>{fmtINR(b.netAmount)}</td>
                     <td style={{ ...S.td, color:C.green }}>{fmtINR(fin.totalPaid)}</td>
                     <td style={{ ...S.td, color:fin.balance>0?C.red:C.green, fontWeight:700 }}>{fmtINR(fin.balance)}</td>
@@ -1864,7 +2002,7 @@ function BillSequenceModal({ bills, setBills, company, driveConnected, onClose }
               <tbody>
                 {projectedBills.map(b => (
                   <tr key={b.id || b.billNo} style={{ borderBottom:'1px solid rgba(255,255,255,0.04)', background: b.isChanged ? 'rgba(56,189,248,0.04)' : 'transparent' }}>
-                    <td style={{ ...S.td, color:C.textMuted }}>{b.date}</td>
+                    <td style={{ ...S.td, color:C.textMuted }}>{fmtDate(b.date)}</td>
                     <td style={{ ...S.td, fontWeight:700, color:'#14213D' }}>{b.customer}</td>
                     <td style={{ ...S.td, textAlign:'right', fontWeight:600 }}>{fmtINR(b.netAmount)}</td>
                     <td style={{ ...S.td, textAlign:'center', color: b.isChanged ? '#94a3b8' : C.gold, fontWeight:700 }}>
@@ -2086,12 +2224,7 @@ function NewBillForm({ customers, bills, countMap, onSave, onSaveCustomer, editB
     setForm(f => ({ ...f, items: [...f.items, { ...it, id:uid() }] }));
   };
 
-  const sub     = form.items.reduce((s, i) => s + (parseFloat(i.amount) || 0), 0);
-  const cgst    = sub * 0.025;
-  const sgst    = sub * 0.025;
-  const rawNet  = sub + cgst + sgst;
-  const net     = isNaN(rawNet) ? 0 : Math.round(rawNet);
-  const rounded = isNaN(net - rawNet) ? 0 : (net - rawNet);
+  const { sub, cgst, sgst, rawNet, net, rounded } = calcBillTotals(form.items);
 
   const buildBillObject = () => ({
     ...form,
@@ -2099,6 +2232,7 @@ function NewBillForm({ customers, bills, countMap, onSave, onSaveCustomer, editB
     subtotal:  sub,
     cgst,
     sgst,
+    roundOff:  rounded,
     netAmount: net,
     id:        form.id || uid(),
     updatedAt: new Date().toISOString(),
@@ -2110,7 +2244,7 @@ function NewBillForm({ customers, bills, countMap, onSave, onSaveCustomer, editB
     const targetBillNo = Number(form.billNo);
     const existingWithSameNo = bills.find(b => Number(b.billNo) === targetBillNo && b.id !== form.id);
     if (existingWithSameNo) {
-      if (!confirm(`⚠️ Warning: Bill #${targetBillNo} already exists for "${existingWithSameNo.customer}" (Date: ${existingWithSameNo.date})!\n\nDo you want to proceed and save with this duplicate Bill #${targetBillNo}?`)) {
+      if (!confirm(`⚠️ Warning: Bill #${targetBillNo} already exists for "${existingWithSameNo.customer}" (Date: ${fmtDate(existingWithSameNo.date)})!\n\nDo you want to proceed and save with this duplicate Bill #${targetBillNo}?`)) {
         return;
       }
     }
@@ -2379,7 +2513,7 @@ function NewBillForm({ customers, bills, countMap, onSave, onSaveCustomer, editB
                 </div>
               )}
               <span style={{ fontSize:12, color:'#475569', fontWeight:700 }}>Date :</span>
-              <input style={bi} type="date" value={form.date} onChange={e=>set('date',e.target.value)} />
+              <DateInputDMY style={bi} value={form.date} onChange={v=>set('date',v)} />
             </div>
           </div>
         </div>
@@ -2847,7 +2981,7 @@ function BillsList({ bills, setBills, onEditBill, onCloneBill, customers, compan
                   <tr key={b.id} style={{ opacity:fin.computedStatus==='paid'?0.8:1 }}>
                     <td style={{ ...S.td, fontWeight:800, color:C.gold }}>#{b.billNo}</td>
                     <td style={{ ...S.td, color:C.textMuted, fontSize:12 }}>
-                      <div>{b.date}</div>
+                      <div>{fmtDate(b.date)}</div>
                       {b.monthFolder && (
                         <div style={{ fontSize:9, color:'#60a5fa', opacity:0.85, marginTop:2 }}>
                           📁 {b.monthFolder.split(' ')[0]}
@@ -3072,13 +3206,19 @@ function AnalyticsPage({ bills, customers }) {
 // ── MONTHLY GST TAX FILING RADAR ──────────────────────────────────────────────
 
 // ── MONTHLY GST TAX RADAR & AUDITOR COMPONENT ─────────────────────────────────
-function MonthlyGSTRadar({ bills, company, onNavigateGST }) {
+function MonthlyGSTRadar({ bills, company, onNavigateGST, selectedMonth: externalSelectedMonth, onMonthChange }) {
   const now = new Date();
   const currentMonthKey = getMonthKey(now);
   const prevMonthKey    = getRelativeMonthKey(-1, now);
 
-  const [selectedMonth, setSelectedMonth] = useState(currentMonthKey);
+  const [internalMonth, setInternalMonth] = useState(externalSelectedMonth || currentMonthKey);
   const [copied, setCopied] = useState(false);
+
+  const selectedMonth = externalSelectedMonth !== undefined ? externalSelectedMonth : internalMonth;
+  const setSelectedMonth = (val) => {
+    setInternalMonth(val);
+    if (onMonthChange) onMonthChange(val);
+  };
 
   const monthData = useMemo(() => {
     const map = {};
@@ -3110,26 +3250,56 @@ function MonthlyGSTRadar({ bills, company, onNavigateGST }) {
     return map;
   }, [bills]);
 
-  const getSafeStats = (key) => monthData[key] || {
-    key,
-    label: getMonthLabel(key),
-    shortLabel: getMonthShortLabel(key),
-    subtotal: 0,
-    cgst: 0,
-    sgst: 0,
-    totalGst: 0,
-    gross: 0,
-    count: 0,
-    billNos: []
+  const allStats = useMemo(() => {
+    const agg = {
+      key: 'all',
+      label: 'All Months',
+      shortLabel: 'All Months',
+      subtotal: 0,
+      cgst: 0,
+      sgst: 0,
+      totalGst: 0,
+      gross: 0,
+      count: 0,
+      billNos: []
+    };
+    bills.forEach(b => {
+      agg.subtotal += Number(b.subtotal || 0);
+      agg.cgst += Number(b.cgst || 0);
+      agg.sgst += Number(b.sgst || 0);
+      agg.gross += Number(b.netAmount || 0);
+      agg.count += 1;
+      if (b.billNo !== undefined && b.billNo !== null) agg.billNos.push(Number(b.billNo));
+    });
+    agg.totalGst = agg.cgst + agg.sgst;
+    return agg;
+  }, [bills]);
+
+  const getSafeStats = (key) => {
+    if (key === 'all') return allStats;
+    return monthData[key] || {
+      key,
+      label: getMonthLabel(key),
+      shortLabel: getMonthShortLabel(key),
+      subtotal: 0,
+      cgst: 0,
+      sgst: 0,
+      totalGst: 0,
+      gross: 0,
+      count: 0,
+      billNos: []
+    };
   };
 
+  const isAllMonths = selectedMonth === 'all';
   const curStats = getSafeStats(selectedMonth);
-  const thisMonthStats = getSafeStats(currentMonthKey);
-  const prevMonthStats = getSafeStats(prevMonthKey);
+  const comparePrevKey = isAllMonths ? prevMonthKey : getPrevMonthKey(selectedMonth);
+  const comparePrevStats = getSafeStats(comparePrevKey);
 
-  const selectedMonthBills = bills
-    .filter(b => (b.date || '').startsWith(selectedMonth))
-    .sort((a,b) => Number(a.billNo) - Number(b.billNo));
+  const selectedMonthBills = (isAllMonths
+    ? [...bills]
+    : bills.filter(b => (b.date || '').startsWith(selectedMonth))
+  ).sort((a,b) => Number(a.billNo) - Number(b.billNo));
 
   const availableMonths = useMemo(() => {
     const keys = Object.keys(monthData);
@@ -3213,45 +3383,47 @@ Kindly file GSTR-3B / GSTR-1.`;
             <div style={{ background:'#F8FAFC', border:'1px solid #E2E8F0', borderRadius:12, padding:'16px 18px' }}>
               <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:8 }}>
                 <div style={{ width:34, height:34, borderRadius:8, background:'#EFF6FF', border:'1px solid #BFDBFE', display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', fontSize:9, fontWeight:800, color:'#1E40AF' }}>
-                  <span>{prevMonthStats.shortLabel.split(' ')[0]}</span>
-                  <span style={{ fontSize:8 }}>{prevMonthStats.shortLabel.split(' ')[1] || '2026'}</span>
+                  <span>{comparePrevStats.shortLabel.split(' ')[0]}</span>
+                  <span style={{ fontSize:8 }}>{comparePrevStats.shortLabel.split(' ')[1] || ''}</span>
                 </div>
                 <div>
-                  <div style={{ fontSize:12.5, fontWeight:700, color:C.text }}>Previous Month ({prevMonthStats.label})</div>
+                  <div style={{ fontSize:12.5, fontWeight:700, color:C.text }}>Previous Month ({comparePrevStats.label})</div>
                   <div style={{ fontSize:11, color:C.textMuted }}>Total GST Amount (5.00% Only)</div>
                 </div>
               </div>
               <div style={{ fontSize:24, fontWeight:800, color:C.text, margin:'8px 0 6px' }}>
-                {fmtINR(prevMonthStats.totalGst)}
+                {fmtINR(comparePrevStats.totalGst)}
               </div>
               <div style={{ fontSize:11, color:C.textMuted, marginBottom:6 }}>
-                CGST: {fmtINR(prevMonthStats.cgst)} | SGST: {fmtINR(prevMonthStats.sgst)} | Turnover: {fmtINR(prevMonthStats.subtotal)}
+                CGST: {fmtINR(comparePrevStats.cgst)} | SGST: {fmtINR(comparePrevStats.sgst)} | Turnover: {fmtINR(comparePrevStats.subtotal)}
               </div>
               <div style={{ fontSize:11, color:C.textMuted, fontWeight:600 }}>
-                🧾 {prevMonthStats.count} Bills in {prevMonthStats.shortLabel}
+                🧾 {comparePrevStats.count} Bills in {comparePrevStats.shortLabel}
               </div>
             </div>
 
-            {/* This Month Card */}
+            {/* Selected Month Card */}
             <div style={{ background:'#F0F7FF', border:'1px solid #BFDBFE', borderRadius:12, padding:'16px 18px' }}>
               <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:8 }}>
                 <div style={{ width:34, height:34, borderRadius:8, background:'#2563EB', display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', fontSize:9, fontWeight:800, color:'#FFFFFF' }}>
-                  <span>{thisMonthStats.shortLabel.split(' ')[0]}</span>
-                  <span style={{ fontSize:8 }}>{thisMonthStats.shortLabel.split(' ')[1] || '2026'}</span>
+                  <span>{isAllMonths ? 'ALL' : curStats.shortLabel.split(' ')[0]}</span>
+                  <span style={{ fontSize:8 }}>{isAllMonths ? 'DATA' : (curStats.shortLabel.split(' ')[1] || '')}</span>
                 </div>
                 <div>
-                  <div style={{ fontSize:12.5, fontWeight:700, color:C.text }}>This Month ({thisMonthStats.label})</div>
+                  <div style={{ fontSize:12.5, fontWeight:700, color:C.text }}>
+                    {isAllMonths ? 'All Months (Overall)' : (selectedMonth === currentMonthKey ? `This Month (${curStats.label})` : `Selected Month (${curStats.label})`)}
+                  </div>
                   <div style={{ fontSize:11, color:C.textMuted }}>Total GST Amount (5.00% Only)</div>
                 </div>
               </div>
               <div style={{ fontSize:24, fontWeight:800, color:C.text, margin:'8px 0 6px' }}>
-                {fmtINR(thisMonthStats.totalGst)}
+                {fmtINR(curStats.totalGst)}
               </div>
               <div style={{ fontSize:11, color:'#1E40AF', fontWeight:600, marginBottom:6 }}>
-                CGST: {fmtINR(thisMonthStats.cgst)} | SGST: {fmtINR(thisMonthStats.sgst)} | Turnover: {fmtINR(thisMonthStats.subtotal)}
+                CGST: {fmtINR(curStats.cgst)} | SGST: {fmtINR(curStats.sgst)} | Turnover: {fmtINR(curStats.subtotal)}
               </div>
               <div style={{ fontSize:11, color:'#2563EB', fontWeight:700 }}>
-                🧾 {thisMonthStats.count} Bills in {thisMonthStats.shortLabel} ({thisMonthStats.billNos.length > 0 ? `#${Math.min(...thisMonthStats.billNos)} - #${Math.max(...thisMonthStats.billNos)}` : 'None'})
+                🧾 {curStats.count} Bills in {curStats.shortLabel} ({curStats.billNos.length > 0 ? `#${Math.min(...curStats.billNos)} - #${Math.max(...curStats.billNos)}` : 'None'})
               </div>
             </div>
           </div>
@@ -3259,9 +3431,14 @@ Kindly file GSTR-3B / GSTR-1.`;
 
         {/* Quick Stats Panel (Dark Navy Card) */}
         <div style={{ background:'#101D3A', borderRadius:16, padding:20, color:'#FFFFFF', display:'flex', flexDirection:'column', justifyContent:'space-between' }}>
-          <div style={{ display:'flex', alignItems:'center', gap:8, marginBottom:14 }}>
-            <Icons.Trending size={16} color="#FFFFFF" />
-            <span style={{ fontSize:14, fontWeight:800 }}>Quick Stats</span>
+          <div style={{ display:'flex', alignItems:'center', justifyContent:'space-between', gap:8, marginBottom:14 }}>
+            <div style={{ display:'flex', alignItems:'center', gap:8 }}>
+              <Icons.Trending size={16} color="#FFFFFF" />
+              <span style={{ fontSize:14, fontWeight:800 }}>Quick Stats</span>
+            </div>
+            <span style={{ fontSize:10.5, fontWeight:700, color:'#93C5FD', background:'#172849', padding:'3px 8px', borderRadius:12 }}>
+              {curStats.shortLabel}
+            </span>
           </div>
 
           <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:10 }}>
@@ -3322,6 +3499,7 @@ Kindly file GSTR-3B / GSTR-1.`;
               onChange={e => setSelectedMonth(e.target.value)}
               style={{ ...S.input, width:'auto', padding:'4px 28px 4px 10px', fontSize:11.5, fontWeight:600 }}
             >
+              <option value="all">All Months (Overall)</option>
               {availableMonths.map(m => (
                 <option key={m} value={m}>{getMonthLabel(m)}</option>
               ))}
@@ -3377,7 +3555,7 @@ Kindly file GSTR-3B / GSTR-1.`;
               <Icons.CheckCircle size={26} color="#FFFFFF" />
             </div>
             <div style={{ fontSize:18, fontWeight:800, color:C.text, marginBottom:4 }}>
-              All Set for This Month!
+              All Set for {curStats.label}!
             </div>
             <div style={{ fontSize:12.5, color:C.textMuted, lineHeight:1.4 }}>
               {curStats.count > 0
@@ -3432,7 +3610,7 @@ Kindly file GSTR-3B / GSTR-1.`;
               return (
                 <tr key={b.id} className="invoice-row-hover">
                   <td style={{ ...S.td, fontWeight:800, color:'#2563EB' }}>#{b.billNo}</td>
-                  <td style={{ ...S.td, color:C.textMuted, fontSize:12 }}>{b.date}</td>
+                  <td style={{ ...S.td, color:C.textMuted, fontSize:12 }}>{fmtDate(b.date)}</td>
                   <td style={{ ...S.td, fontWeight:600 }}>{b.customer}</td>
                   <td style={S.td}>{fmtINR(cgst)}</td>
                   <td style={S.td}>{fmtINR(sgst)}</td>
@@ -3553,28 +3731,81 @@ function Dashboard({ bills, onNewBill, onShowLedger, customers, company, onDelet
     return map;
   }, [bills]);
 
-  const getSafeStats = (key) => monthData[key] || {
-    key,
-    label: getMonthLabel(key),
-    shortLabel: getMonthShortLabel(key),
-    subtotal: 0,
-    cgst: 0,
-    sgst: 0,
-    totalGst: 0,
-    gross: 0,
-    count: 0,
-    billNos: []
+  const allStats = useMemo(() => {
+    const agg = {
+      key: 'all',
+      label: 'All Months',
+      shortLabel: 'All Months',
+      subtotal: 0,
+      cgst: 0,
+      sgst: 0,
+      totalGst: 0,
+      gross: 0,
+      count: 0,
+      billNos: []
+    };
+    bills.forEach(b => {
+      agg.subtotal += Number(b.subtotal || 0);
+      agg.cgst += Number(b.cgst || 0);
+      agg.sgst += Number(b.sgst || 0);
+      agg.gross += Number(b.netAmount || 0);
+      agg.count += 1;
+      if (b.billNo !== undefined && b.billNo !== null) agg.billNos.push(Number(b.billNo));
+    });
+    agg.totalGst = agg.cgst + agg.sgst;
+    return agg;
+  }, [bills]);
+
+  const getSafeStats = (key) => {
+    if (key === 'all') return allStats;
+    return monthData[key] || {
+      key,
+      label: getMonthLabel(key),
+      shortLabel: getMonthShortLabel(key),
+      subtotal: 0,
+      cgst: 0,
+      sgst: 0,
+      totalGst: 0,
+      gross: 0,
+      count: 0,
+      billNos: []
+    };
   };
 
+  const isAllMonths = selectedMonth === 'all';
   const curStats = getSafeStats(selectedMonth);
-  const thisMonthStats = getSafeStats(currentMonthKey);
-  const prevMonthStats = getSafeStats(prevMonthKey);
+  const comparePrevKey = isAllMonths ? prevMonthKey : getPrevMonthKey(selectedMonth);
+  const comparePrevStats = getSafeStats(comparePrevKey);
 
-  const totalAmt   = bills.reduce((s,b)=>s+Number(b.netAmount||0),0);
-  const totalPaid  = bills.reduce((s,b)=>s+getBillFinancials(b).totalPaid,0);
+  const filteredBills = useMemo(() => {
+    if (isAllMonths) return bills;
+    return bills.filter(b => (b.date || '').startsWith(selectedMonth));
+  }, [bills, selectedMonth, isAllMonths]);
+
+  const prevBills = useMemo(() => {
+    return bills.filter(b => (b.date || '').startsWith(comparePrevKey));
+  }, [bills, comparePrevKey]);
+
+  const totalAmt   = filteredBills.reduce((s,b)=>s+Number(b.netAmount||0),0);
+  const totalPaid  = filteredBills.reduce((s,b)=>s+getBillFinancials(b).totalPaid,0);
   const pendingAmt = Math.max(0, totalAmt - totalPaid);
   const collectionRate = totalAmt > 0 ? Math.round((totalPaid / totalAmt) * 100) : 0;
   const pendingRate = totalAmt > 0 ? (100 - collectionRate) : 0;
+
+  const prevTotalAmt = prevBills.reduce((s,b)=>s+Number(b.netAmount||0),0);
+  const pendingBillsCount = filteredBills.filter(b => getBillFinancials(b).computedStatus !== 'paid').length;
+  const paidBillsCount = filteredBills.filter(b => getBillFinancials(b).computedStatus === 'paid').length;
+
+  const billedDelta = (() => {
+    if (isAllMonths) return { text: `${filteredBills.length} total bills`, color: C.textMuted };
+    if (prevTotalAmt > 0) {
+      const pct = Math.round(((totalAmt - prevTotalAmt) / prevTotalAmt) * 100);
+      if (pct > 0) return { text: `↑ ${pct}% vs ${comparePrevStats.shortLabel}`, color: C.green };
+      if (pct < 0) return { text: `↓ ${Math.abs(pct)}% vs ${comparePrevStats.shortLabel}`, color: C.red };
+      return { text: `→ 0% vs ${comparePrevStats.shortLabel}`, color: C.textMuted };
+    }
+    return { text: `${filteredBills.length} Bills in ${curStats.shortLabel}`, color: C.textMuted };
+  })();
 
   const availableMonths = useMemo(() => {
     const keys = Object.keys(monthData);
@@ -3593,7 +3824,7 @@ function Dashboard({ bills, onNewBill, onShowLedger, customers, company, onDelet
             <span>👋</span>
           </div>
           <div style={{ fontSize:13.5, color:C.textMuted, marginTop:4 }}>
-            Here's your business summary for this month
+            Here's your business summary for <b style={{ color:C.text }}>{isAllMonths ? 'All Months (Overall)' : curStats.label}</b>
           </div>
         </div>
 
@@ -3605,13 +3836,14 @@ function Dashboard({ bills, onNewBill, onShowLedger, customers, company, onDelet
             style={{
               ...S.input,
               width: 'auto',
-              minWidth: 160,
+              minWidth: 185,
               padding: '9px 34px 9px 14px',
               fontSize: 12.5,
               fontWeight: 600,
               cursor: 'pointer'
             }}
           >
+            <option value="all">📊 All Months (Overall)</option>
             {availableMonths.map(m => (
               <option key={m} value={m}>📅 {getMonthLabel(m)}</option>
             ))}
@@ -3684,10 +3916,10 @@ function Dashboard({ bills, onNewBill, onShowLedger, customers, company, onDelet
             <AnimatedCounter value={totalAmt} isCurrency={true} />
           </div>
           <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-end' }}>
-            <div style={{ fontSize:11.5, fontWeight:600, color:C.green, display:'flex', alignItems:'center', gap:3 }}>
-              <span>↑ 12% from last month</span>
+            <div style={{ fontSize:11.5, fontWeight:600, color:billedDelta.color, display:'flex', alignItems:'center', gap:3 }}>
+              <span>{billedDelta.text}</span>
             </div>
-            <Sparkline color="#2563EB" points={[14, 18, 16, 22, 20, 26, 24]} />
+            <Sparkline color="#2563EB" points={totalAmt > 0 ? [14, 18, 16, 22, 20, 26, 24] : [10, 10, 10, 10, 10, 10, 10]} />
           </div>
         </div>
 
@@ -3703,10 +3935,10 @@ function Dashboard({ bills, onNewBill, onShowLedger, customers, company, onDelet
             <AnimatedCounter value={pendingAmt} isCurrency={true} />
           </div>
           <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-end' }}>
-            <div style={{ fontSize:11.5, fontWeight:600, color:C.orange, display:'flex', alignItems:'center', gap:3 }}>
-              <span>↑ 5% from last month</span>
+            <div style={{ fontSize:11.5, fontWeight:600, color: pendingAmt > 0 ? C.orange : C.green, display:'flex', alignItems:'center', gap:3 }}>
+              <span>{pendingBillsCount > 0 ? `${pendingBillsCount} unpaid bill${pendingBillsCount === 1 ? '' : 's'}` : `Cleared (${curStats.shortLabel})`}</span>
             </div>
-            <Sparkline color="#F59E0B" points={[10, 14, 12, 19, 16, 21, 23]} />
+            <Sparkline color="#F59E0B" points={pendingAmt > 0 ? [10, 14, 12, 19, 16, 21, 23] : [10, 10, 10, 10, 10, 10, 10]} />
           </div>
         </div>
 
@@ -3722,29 +3954,31 @@ function Dashboard({ bills, onNewBill, onShowLedger, customers, company, onDelet
             <AnimatedCounter value={totalPaid} isCurrency={true} />
           </div>
           <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-end' }}>
-            <div style={{ fontSize:11.5, fontWeight:600, color:C.green, display:'flex', alignItems:'center', gap:3 }}>
-              <span>↑ 15% from last month</span>
+            <div style={{ fontSize:11.5, fontWeight:600, color: totalPaid > 0 ? C.green : C.textMuted, display:'flex', alignItems:'center', gap:3 }}>
+              <span>{filteredBills.length > 0 ? `${collectionRate}% (${paidBillsCount}/${filteredBills.length} paid)` : `No bills (${curStats.shortLabel})`}</span>
             </div>
-            <Sparkline color="#8B5CF6" points={[12, 15, 14, 20, 19, 25, 27]} />
+            <Sparkline color="#8B5CF6" points={totalPaid > 0 ? [12, 15, 14, 20, 19, 25, 27] : [10, 10, 10, 10, 10, 10, 10]} />
           </div>
         </div>
 
-        {/* Card 4: This Month GST (5%) */}
+        {/* Card 4: Selected Month GST (5%) */}
         <div style={S.card()} className="stat-card-animated">
           <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:10 }}>
             <div style={{ width:32, height:32, borderRadius:'50%', background:'#10B981', display:'flex', alignItems:'center', justifyContent:'center', color:'#FFFFFF' }}>
               <Icons.GST size={16} color="#FFFFFF" />
             </div>
-            <div style={{ fontSize:13, fontWeight:600, color:C.text }}>This Month GST (5%)</div>
+            <div style={{ fontSize:13, fontWeight:600, color:C.text }}>
+              {isAllMonths ? 'Total GST (5%)' : `${curStats.shortLabel} GST (5%)`}
+            </div>
           </div>
           <div style={{ fontSize:23, fontWeight:800, color:C.text, marginBottom:8 }}>
-            <AnimatedCounter value={thisMonthStats.totalGst} isCurrency={true} />
+            <AnimatedCounter value={curStats.totalGst} isCurrency={true} />
           </div>
           <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-end' }}>
             <div style={{ fontSize:11.5, color:C.textMuted }}>
-              <span>{thisMonthStats.count} Bills ({thisMonthStats.shortLabel})</span>
+              <span>{curStats.count} Bills ({curStats.shortLabel})</span>
             </div>
-            <Sparkline color="#10B981" points={[8, 12, 14, 18, 16, 22, 21]} />
+            <Sparkline color="#10B981" points={curStats.totalGst > 0 ? [8, 12, 14, 18, 16, 22, 21] : [10, 10, 10, 10, 10, 10, 10]} />
           </div>
         </div>
 
@@ -3754,16 +3988,18 @@ function Dashboard({ bills, onNewBill, onShowLedger, customers, company, onDelet
             <div style={{ width:32, height:32, borderRadius:'50%', background:'#6366F1', display:'flex', alignItems:'center', justifyContent:'center', color:'#FFFFFF' }}>
               <Icons.Bills size={16} color="#FFFFFF" />
             </div>
-            <div style={{ fontSize:13, fontWeight:600, color:C.text }}>Prev Month GST (5%)</div>
+            <div style={{ fontSize:13, fontWeight:600, color:C.text }}>
+              {comparePrevStats.shortLabel} GST (5%)
+            </div>
           </div>
           <div style={{ fontSize:23, fontWeight:800, color:C.text, marginBottom:8 }}>
-            <AnimatedCounter value={prevMonthStats.totalGst} isCurrency={true} />
+            <AnimatedCounter value={comparePrevStats.totalGst} isCurrency={true} />
           </div>
           <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-end' }}>
             <div style={{ fontSize:11.5, color:C.textLight }}>
-              <span>{prevMonthStats.count > 0 ? `${prevMonthStats.count} Bills` : 'No data'}</span>
+              <span>{comparePrevStats.count > 0 ? `${comparePrevStats.count} Bills (${comparePrevStats.shortLabel})` : `No data (${comparePrevStats.shortLabel})`}</span>
             </div>
-            <Sparkline color="#94A3B8" points={[10, 10, 10, 10, 10, 10, 10]} />
+            <Sparkline color="#94A3B8" points={comparePrevStats.totalGst > 0 ? [10, 14, 13, 17, 16, 20, 19] : [10, 10, 10, 10, 10, 10, 10]} />
           </div>
         </div>
       </div>
@@ -3776,8 +4012,8 @@ function Dashboard({ bills, onNewBill, onShowLedger, customers, company, onDelet
               <Icons.Bank size={20} color="#2563EB" />
             </div>
             <div>
-              <div style={{ fontSize:14, fontWeight:800, color:C.text }}>Cash Flow & Collection Health</div>
-              <div style={{ fontSize:12, color:C.textMuted }}>Live settlement velocity across Karur yarn parties</div>
+              <div style={{ fontSize:14, fontWeight:800, color:C.text }}>Cash Flow & Collection Health — {curStats.label}</div>
+              <div style={{ fontSize:12, color:C.textMuted }}>Live settlement velocity across Karur yarn parties ({curStats.count} bills)</div>
             </div>
           </div>
           <div style={{ display:'flex', gap:20, alignItems:'center' }}>
@@ -3813,12 +4049,20 @@ function Dashboard({ bills, onNewBill, onShowLedger, customers, company, onDelet
       </div>
 
       {/* Monthly GST Tax Radar Section */}
-      <MonthlyGSTRadar bills={bills} company={company} onNavigateGST={onNavigateTab} />
+      <MonthlyGSTRadar
+        bills={bills}
+        company={company}
+        onNavigateGST={onNavigateTab}
+        selectedMonth={selectedMonth}
+        onMonthChange={setSelectedMonth}
+      />
 
       {/* Recent Invoices Table */}
       <div style={S.section}>
         <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:14 }}>
-          <div style={{ fontSize:14, fontWeight:800, color:C.text }}>Recent Invoices</div>
+          <div style={{ fontSize:14, fontWeight:800, color:C.text }}>
+            Recent Invoices — {curStats.label} ({filteredBills.length})
+          </div>
           {onNavigateTab && (
             <button
               style={{ ...S.btn('secondary'), padding:'5px 12px', fontSize:11.5 }}
@@ -3840,14 +4084,14 @@ function Dashboard({ bills, onNewBill, onShowLedger, customers, company, onDelet
             </tr>
           </thead>
           <tbody>
-            {[...bills].sort((a,b)=>Number(b.billNo)-Number(a.billNo)).slice(0,8).map(b => {
+            {[...filteredBills].sort((a,b)=>Number(b.billNo)-Number(a.billNo)).slice(0,8).map(b => {
               const fin = getBillFinancials(b);
               const cust = customers.find(c=>c.name===b.customer);
               const isPaid = fin.computedStatus === 'paid';
               return (
                 <tr key={b.id} className="invoice-row-hover">
                   <td style={{ ...S.td, color:'#2563EB', fontWeight:800 }}>#{b.billNo}</td>
-                  <td style={{ ...S.td, color:C.textMuted, fontSize:12 }}>{b.date}</td>
+                  <td style={{ ...S.td, color:C.textMuted, fontSize:12 }}>{fmtDate(b.date)}</td>
                   <td style={{ ...S.td, fontWeight:600 }}>{b.customer}</td>
                   <td style={{ ...S.td, fontWeight:800 }}>{fmtINR(b.netAmount)}</td>
                   <td style={S.td}>
@@ -3888,10 +4132,10 @@ function Dashboard({ bills, onNewBill, onShowLedger, customers, company, onDelet
                 </tr>
               );
             })}
-            {bills.length === 0 && (
+            {filteredBills.length === 0 && (
               <tr>
                 <td colSpan={6} style={{ ...S.td, textAlign:'center', color:C.textMuted, padding:32 }}>
-                  No bills created yet.
+                  No bills created in {curStats.label}.
                 </td>
               </tr>
             )}
@@ -3917,6 +4161,7 @@ function App() {
   const [videoDone, setVideoDone]   = useState(false);
   const [videoProgress, setVideoProgress] = useState(0);
   const [syncingAll, setSyncingAll] = useState(false);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState('idle');
   const [showMonthEnd, setShowMonthEnd] = useState(false);
   const [showSequenceModal, setShowSequenceModal] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
@@ -3939,13 +4184,52 @@ function App() {
       if (connected && api.ensureMonthFolder) {
         api.ensureMonthFolder().catch(() => {});
       }
+      if (connected && api.syncCloudDb) {
+        setCloudSyncStatus('syncing');
+        api.syncCloudDb().then((res) => {
+          setCloudSyncStatus(res && res.success ? 'synced' : 'idle');
+        }).catch(() => setCloudSyncStatus('idle'));
+      }
       setLoaded(true);
     })();
 
     if (api.onBillsUpdated) {
       api.onBillsUpdated((newBills) => setBills(newBills));
     }
+    if (api.onCloudStateUpdated) {
+      api.onCloudStateUpdated((state) => {
+        if (!state) return;
+        if (Array.isArray(state.bills)) setBills(state.bills);
+        if (Array.isArray(state.customers) && state.customers.length > 0) setCustomers(state.customers);
+        if (Array.isArray(state.countMap) && state.countMap.length > 0) setCountMap(state.countMap);
+        if (state.company) setCompany(state.company);
+        setCloudSyncStatus('synced');
+      });
+    }
   }, []);
+
+  const handleManualCloudSync = async () => {
+    if (!driveConnected) {
+      setTab('drive-auth');
+      return;
+    }
+    if (!api.syncCloudDb) return;
+    setCloudSyncStatus('syncing');
+    try {
+      const res = await api.syncCloudDb();
+      if (res && res.success) {
+        const freshBills = await api.storeGet('sgc-bills');
+        const freshCusts = await api.storeGet('sgc-customers');
+        if (Array.isArray(freshBills)) setBills(freshBills);
+        if (Array.isArray(freshCusts)) setCustomers(freshCusts);
+        setCloudSyncStatus('synced');
+      } else {
+        setCloudSyncStatus('idle');
+      }
+    } catch (_) {
+      setCloudSyncStatus('idle');
+    }
+  };
 
   const saveBill = async (bill) => {
     setBills(prev => {
@@ -4327,9 +4611,9 @@ function App() {
 
         {/* Right: Drive Status, Links, Notifications, Profile Avatar */}
         <div style={{ display:'flex', alignItems:'center', gap:14 }}>
-          {/* Drive Status Pill */}
+          {/* Drive Status & 2-Way Cloud Sync Pill */}
           <div
-            onClick={() => { if (!driveConnected) setTab('drive-auth'); }}
+            onClick={handleManualCloudSync}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -4338,15 +4622,23 @@ function App() {
               borderRadius: 20,
               fontSize: 11.5,
               fontWeight: 600,
-              cursor: driveConnected ? 'default' : 'pointer',
-              background: driveConnected ? '#EFF6FF' : '#FFFBEB',
-              color: driveConnected ? '#0284C7' : '#D97706',
-              border: driveConnected ? '1px solid #BAE6FD' : '1px solid #FDE68A'
+              cursor: 'pointer',
+              background: driveConnected ? (cloudSyncStatus === 'synced' ? '#ECFDF5' : '#EFF6FF') : '#FFFBEB',
+              color: driveConnected ? (cloudSyncStatus === 'synced' ? '#059669' : '#0284C7') : '#D97706',
+              border: driveConnected ? (cloudSyncStatus === 'synced' ? '1px solid #A7F3D0' : '1px solid #BAE6FD') : '1px solid #FDE68A'
             }}
-            title={driveConnected ? "Google Drive Connected — Automatic PDF upload is active" : "⚠ Drive Offline! Click here to Reconnect"}
+            title={driveConnected ? "2-Way Google Drive Auto-Sync active (Windows ↔ Linux). Click to sync now." : "⚠ Drive Offline! Click here to Reconnect"}
           >
-            <span>☁️</span>
-            <span>{driveConnected ? 'Drive Connected' : 'Drive Offline'}</span>
+            <span>{cloudSyncStatus === 'syncing' ? '🔄' : '☁️'}</span>
+            <span>
+              {!driveConnected
+                ? 'Drive Offline'
+                : cloudSyncStatus === 'syncing'
+                  ? 'Syncing Drive...'
+                  : cloudSyncStatus === 'synced'
+                    ? 'Drive Auto-Synced ✓'
+                    : 'Drive Connected (Sync)'}
+            </span>
           </div>
 
           <button
@@ -4721,7 +5013,7 @@ function CustomerMonthWiseBillsView({ customer, bills, onBack, onEditBill, onNew
 
                             {/* Date */}
                             <td style={{ ...S.td, fontSize: 12, color: '#475569', whiteSpace: 'nowrap' }}>
-                              {b.date || '—'}
+                              {fmtDate(b.date) || '—'}
                             </td>
 
                             {/* Delivery Challans */}

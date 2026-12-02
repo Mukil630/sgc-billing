@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   generateMonthEndAuditorPdf: (payload) => ipcRenderer.invoke('generate-month-end-auditor-pdf', payload),
   ensureMonthFolder: () => ipcRenderer.invoke('ensure-month-folder'),
   onBillsUpdated: (callback) => ipcRenderer.on('bills-updated', (_, bills) => callback(bills)),
+  syncCloudDb: () => ipcRenderer.invoke('sync-cloud-db'),
+  onCloudStateUpdated: (callback) => ipcRenderer.on('cloud-state-updated', (_, state) => callback(state)),
 
   // AI Handwritten Note & Challan Scanner
   scanHandwrittenBill: (payload) => ipcRenderer.invoke('scan-handwritten-bill', payload),

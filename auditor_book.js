@@ -6,7 +6,7 @@
  * 3. Direct Telegram bot dispatch & Google Drive Vault backup
  */
 
-const { fmt, numWords, getBillFinancials, getEffective, SIGNATURE_SVGS } = require('./bill_html.js');
+const { fmt, fmtDate, numWords, calcBillTotals, getBillFinancials, getEffective, SIGNATURE_SVGS } = require('./bill_html.js');
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -33,12 +33,7 @@ function renderSingleBillWrap(bill, comp) {
     _delNo: getEffective(bill.items, idx, 'delNo'),
     _poNo:  getEffective(bill.items, idx, 'poNo'),
   }));
-  const sub    = resolved.reduce((s, i) => s + Number(i.amount || 0), 0);
-  const cgst   = sub * 0.025;
-  const sgst   = sub * 0.025;
-  const rawNet = sub + cgst + sgst;
-  const net    = Math.round(rawNet);
-  const rounded = net - rawNet;
+  const { sub, cgst, sgst, rawNet, net, rounded } = calcBillTotals(resolved);
   const ROWS   = 18;
 
   const rowsHTML = resolved.map((it, i) => `
@@ -80,7 +75,7 @@ function renderSingleBillWrap(bill, comp) {
         <div style="background:#1a3a6b;color:#fff;font-weight:bold;font-size:11px;letter-spacing:2px;padding:4px 8px;margin-bottom:6px">GST TAX INVOICE</div>
         <table style="width:100%;border-collapse:collapse;font-size:11.5px"><tbody>
           <tr><td style="text-align:left;padding:3px 6px;font-weight:bold">Bill No. :</td><td style="text-align:right;padding:3px 6px;font-weight:bold;font-size:15px;color:#1a3a6b">#${bill.billNo}</td></tr>
-          <tr><td style="text-align:left;padding:3px 6px;font-weight:bold;border-top:1px solid #ccc">Date :</td><td style="text-align:right;padding:3px 6px;border-top:1px solid #ccc">${bill.date}</td></tr>
+          <tr><td style="text-align:left;padding:3px 6px;font-weight:bold;border-top:1px solid #ccc">Date :</td><td style="text-align:right;padding:3px 6px;border-top:1px solid #ccc">${fmtDate(bill.date)}</td></tr>
         </tbody></table>
       </td>
     </tr></tbody></table>
@@ -123,7 +118,7 @@ function renderSingleBillWrap(bill, comp) {
           <tr><td style="border:1px solid #bbd;padding:5px 8px">TOTAL</td><td style="border:1px solid #bbd;padding:5px 8px;text-align:right">${fmt(sub)}</td></tr>
           <tr><td style="border:1px solid #bbd;padding:5px 8px">CGST 2.50 %</td><td style="border:1px solid #bbd;padding:5px 8px;text-align:right">${fmt(cgst)}</td></tr>
           <tr><td style="border:1px solid #bbd;padding:5px 8px">SGST 2.50 %</td><td style="border:1px solid #bbd;padding:5px 8px;text-align:right">${fmt(sgst)}</td></tr>
-          ${rounded !== 0 ? `<tr><td style="border:1px solid #bbd;padding:5px 8px">ROUND OFF</td><td style="border:1px solid #bbd;padding:5px 8px;text-align:right">${fmt(rounded)}</td></tr>` : ''}
+          <tr><td style="border:1px solid #bbd;padding:5px 8px">ROUNDED OFF</td><td style="border:1px solid #bbd;padding:5px 8px;text-align:right">${fmt(rounded)}</td></tr>
           <tr style="background:#1a3a6b;color:#fff;font-weight:bold;font-size:13px">
             <td style="padding:6px 8px">NET AMOUNT</td>
             <td style="padding:6px 8px;text-align:right">₹ ${fmt(net)}</td>
@@ -214,7 +209,7 @@ function generateAuditorBookHTML(monthKey, bills, company) {
       <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#f8fafc'}">
         <td style="border:1px solid #cbd5e1;padding:6px 4px;text-align:center">${idx + 1}</td>
         <td style="border:1px solid #cbd5e1;padding:6px 6px;text-align:center;font-weight:bold;color:#1e3a8a">#${b.billNo}</td>
-        <td style="border:1px solid #cbd5e1;padding:6px 6px;text-align:center">${b.date || ''}</td>
+        <td style="border:1px solid #cbd5e1;padding:6px 6px;text-align:center">${fmtDate(b.date)}</td>
         <td style="border:1px solid #cbd5e1;padding:6px 8px;text-align:left;font-weight:bold">${b.customer || ''}</td>
         <td style="border:1px solid #cbd5e1;padding:6px 6px;text-align:center;font-size:10px;letter-spacing:0.5px">${b.partyGst || 'UNREGISTERED'}</td>
         <td style="border:1px solid #cbd5e1;padding:6px 8px;text-align:right">${fmt(sub)}</td>

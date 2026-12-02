@@ -8,11 +8,23 @@
     "dev": "electron . --dev",
     "web": "node dev-server.js",
     "build": "electron-builder --win --x64",
+    "build:linux": "electron-builder --linux deb",
     "pack": "electron-builder --dir"
   },
   "build": {
     "appId": "com.sgc.billing",
     "productName": "SGC Billing",
+    "linux": {
+      "target": ["deb"],
+      "icon": "assets/icon.png",
+      "category": "Office",
+      "extraResources": [],
+      "desktop": {
+        "Name": "SGC Billing",
+        "Comment": "Sri Ganapathi Colours Enterprise Invoice & Ledger System",
+        "StartupWMClass": "sgc-billing"
+      }
+    },
     "win": {
       "target": "nsis",
       "icon": "assets/icon.ico"
