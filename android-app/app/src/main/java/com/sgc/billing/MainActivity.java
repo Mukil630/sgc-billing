@@ -1,6 +1,7 @@
 package com.sgc.billing;
 
 import android.annotation.SuppressLint;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
@@ -12,7 +13,6 @@ import android.os.Looper;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
-import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
 import android.webkit.JavascriptInterface;
@@ -23,6 +23,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -33,16 +34,22 @@ import androidx.webkit.WebViewAssetLoader;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
     private static final String TAG = "SgcMainActivity";
+    private static final String OTA_INDEX_URL = "https://raw.githubusercontent.com/Mukil630/sgc-billing/main/public/index.html";
 
     private WebView webView;
     private DriveSyncEngine syncEngine;
@@ -53,45 +60,37 @@ public class MainActivity extends AppCompatActivity {
 
     private String pendingImageCallId = null;
     private Uri pendingCameraPhotoUri = null;
+    private String lastPickedImageBase64 = null;
     private String pendingImportCallId = null;
     private ValueCallback<Uri[]> fileChooserCallback = null;
 
-    private final ActivityResultLauncher<Intent> imagePickerLauncher =
-            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+    // Official Jetpack TakePicture contract (100% reliable on Xiaomi HyperOS / Android 14+)
+    private final ActivityResultLauncher<Uri> takePictureLauncher =
+            registerForActivityResult(new ActivityResultContracts.TakePicture(), success -> {
                 String callId = pendingImageCallId;
                 Uri camUri = pendingCameraPhotoUri;
                 pendingImageCallId = null;
                 pendingCameraPhotoUri = null;
                 if (callId == null) return;
-
-                if (result.getResultCode() != RESULT_OK) {
+                if (!Boolean.TRUE.equals(success) || camUri == null) {
                     resolveJs(callId, "{\"canceled\":true}");
                     return;
                 }
-                Uri uri = (result.getData() != null && result.getData().getData() != null)
-                        ? result.getData().getData()
-                        : camUri;
+                processPickedImageUri(callId, camUri, "camera_challan.jpg");
+            });
+
+    // Official Jetpack GetContent contract for Gallery/Files
+    private final ActivityResultLauncher<String> galleryPickerLauncher =
+            registerForActivityResult(new ActivityResultContracts.GetContent(), uri -> {
+                String callId = pendingImageCallId;
+                pendingImageCallId = null;
+                pendingCameraPhotoUri = null;
+                if (callId == null) return;
                 if (uri == null) {
                     resolveJs(callId, "{\"canceled\":true}");
                     return;
                 }
-                executor.execute(() -> {
-                    try {
-                        byte[] jpegBytes = loadAndCompressImage(uri);
-                        String b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP);
-                        JSONObject resp = new JSONObject();
-                        resp.put("canceled", false);
-                        resp.put("base64Data", b64);
-                        resp.put("base64", b64);
-                        resp.put("mimeType", "image/jpeg");
-                        resp.put("fileName", "challan_scan.jpg");
-                        resp.put("dataUrl", "data:image/jpeg;base64," + b64);
-                        resolveJs(callId, resp.toString());
-                    } catch (Exception e) {
-                        Log.e(TAG, "Image load failed", e);
-                        resolveJs(callId, "{\"canceled\":true,\"error\":" + JSONObject.quote(e.getMessage()) + "}");
-                    }
-                });
+                processPickedImageUri(callId, uri, "gallery_challan.jpg");
             });
 
     private final ActivityResultLauncher<Intent> jsonImportLauncher =
@@ -135,6 +134,29 @@ public class MainActivity extends AppCompatActivity {
                 fileChooserCallback = null;
             });
 
+    private void processPickedImageUri(String callId, Uri uri, String fileName) {
+        mainHandler.post(() -> Toast.makeText(MainActivity.this, "📸 Scanning challan with Gemini AI...", Toast.LENGTH_SHORT).show());
+        executor.execute(() -> {
+            try {
+                byte[] jpegBytes = loadAndCompressImage(uri);
+                String b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP);
+                lastPickedImageBase64 = b64;
+                JSONObject resp = new JSONObject();
+                resp.put("canceled", false);
+                resp.put("base64Data", b64);
+                resp.put("base64", b64);
+                resp.put("mimeType", "image/jpeg");
+                resp.put("fileName", fileName);
+                resp.put("dataUrl", "data:image/jpeg;base64," + b64);
+                resolveJs(callId, resp.toString());
+            } catch (Exception e) {
+                Log.e(TAG, "Image load failed", e);
+                mainHandler.post(() -> Toast.makeText(MainActivity.this, "Image read error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                resolveJs(callId, "{\"canceled\":true,\"error\":" + JSONObject.quote(e.getMessage()) + "}");
+            }
+        });
+    }
+
     private byte[] loadAndCompressImage(Uri uri) throws Exception {
         byte[] rawBytes;
         try (InputStream is = getContentResolver().openInputStream(uri)) {
@@ -145,12 +167,11 @@ public class MainActivity extends AppCompatActivity {
             while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
             rawBytes = baos.toByteArray();
         }
-        // Decode bounds first to prevent OOM on 50MP/200MP Xiaomi camera photos
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, opts);
 
-        int maxDim = 1600;
+        int maxDim = 1280;
         int sample = 1;
         while ((opts.outWidth / sample) > maxDim * 2 || (opts.outHeight / sample) > maxDim * 2) {
             sample *= 2;
@@ -169,7 +190,7 @@ public class MainActivity extends AppCompatActivity {
             bmp = scaled;
         }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        bmp.compress(Bitmap.CompressFormat.JPEG, 86, out);
+        bmp.compress(Bitmap.CompressFormat.JPEG, 82, out);
         bmp.recycle();
         return out.toByteArray();
     }
@@ -195,8 +216,18 @@ public class MainActivity extends AppCompatActivity {
         ws.setBuiltInZoomControls(false);
         ws.setDisplayZoomControls(false);
 
+        WebViewAssetLoader.AssetsPathHandler bundledHandler = new WebViewAssetLoader.AssetsPathHandler(this);
+        File otaIndexFile = new File(getFilesDir(), "ota_index.html");
+
         WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
-                .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
+                .addPathHandler("/assets/", path -> {
+                    if ("index.html".equals(path) && otaIndexFile.exists() && otaIndexFile.length() > 50_000) {
+                        try {
+                            return new WebResourceResponse("text/html", "UTF-8", new FileInputStream(otaIndexFile));
+                        } catch (Exception ignored) {}
+                    }
+                    return bundledHandler.handle(path);
+                })
                 .build();
 
         webView.setWebViewClient(new WebViewClient() {
@@ -234,7 +265,70 @@ public class MainActivity extends AppCompatActivity {
         webView.addJavascriptInterface(new SgcAndroidBridge(), "SgcAndroid");
         webView.loadUrl("https://appassets.androidplatform.net/assets/index.html");
 
+        // Silent GitHub OTA UI Auto-Updater (Zero Render, Zero APK Reinstall!)
+        checkGithubOtaUiUpdate();
+
         mainHandler.postDelayed(periodicSyncRunnable, 180_000L);
+    }
+
+    private void checkGithubOtaUiUpdate() {
+        executor.execute(() -> {
+            try {
+                HttpURLConnection conn = (HttpURLConnection) new URL(OTA_INDEX_URL).openConnection();
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(12000);
+                conn.setRequestMethod("GET");
+                if (conn.getResponseCode() != 200) {
+                    conn.disconnect();
+                    return;
+                }
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                try (InputStream is = conn.getInputStream()) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+                }
+                conn.disconnect();
+                byte[] freshBytes = baos.toByteArray();
+                String html = new String(freshBytes, StandardCharsets.UTF_8);
+                // Sanity check so we never corrupt the UI with partial download
+                if (freshBytes.length < 100_000 || !html.contains("SGC Billing") || !html.contains("SgcAndroid") || !html.contains("</html>")) {
+                    return;
+                }
+                File otaFile = new File(getFilesDir(), "ota_index.html");
+                String newHash = sha256Hex(freshBytes);
+                String oldHash = "";
+                if (otaFile.exists()) {
+                    try (FileInputStream fis = new FileInputStream(otaFile)) {
+                        ByteArrayOutputStream oldBaos = new ByteArrayOutputStream();
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = fis.read(buf)) != -1) oldBaos.write(buf, 0, n);
+                        oldHash = sha256Hex(oldBaos.toByteArray());
+                    }
+                }
+                if (!newHash.equals(oldHash)) {
+                    File tmpFile = new File(getFilesDir(), "ota_index.tmp");
+                    try (FileOutputStream fos = new FileOutputStream(tmpFile)) {
+                        fos.write(freshBytes);
+                        fos.flush();
+                    }
+                    if (tmpFile.renameTo(otaFile)) {
+                        Log.i(TAG, "[OTA] Updated UI from GitHub (" + freshBytes.length + " bytes)");
+                    }
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "[OTA] Background update skipped: " + e.getMessage());
+            }
+        });
+    }
+
+    private static String sha256Hex(byte[] bytes) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] dig = md.digest(bytes);
+        StringBuilder sb = new StringBuilder();
+        for (byte b : dig) sb.append(String.format("%02x", b));
+        return sb.toString();
     }
 
     private final Runnable periodicSyncRunnable = new Runnable() {
@@ -362,6 +456,42 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void showScanSourceDialog(String callId) {
+        mainHandler.post(() -> {
+            pendingImageCallId = callId;
+            String[] choices = new String[]{"📷 Take Photo (Camera)", "🖼️ Choose from Gallery"};
+            new AlertDialog.Builder(MainActivity.this)
+                    .setTitle("AI Challan & Note Scanner")
+                    .setItems(choices, (dialog, which) -> {
+                        if (which == 0) {
+                            try {
+                                File camFile = new File(getCacheDir(), "sgc_scan_" + System.currentTimeMillis() + ".jpg");
+                                Uri camUri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", camFile);
+                                pendingCameraPhotoUri = camUri;
+                                takePictureLauncher.launch(camUri);
+                            } catch (Exception e) {
+                                Log.e(TAG, "Camera launch failed", e);
+                                Toast.makeText(MainActivity.this, "Camera unavailable, opening gallery...", Toast.LENGTH_SHORT).show();
+                                galleryPickerLauncher.launch("image/*");
+                            }
+                        } else {
+                            galleryPickerLauncher.launch("image/*");
+                        }
+                    })
+                    .setNegativeButton("Cancel", (dialog, which) -> {
+                        pendingImageCallId = null;
+                        resolveJs(callId, "{\"canceled\":true}");
+                    })
+                    .setOnCancelListener(dialog -> {
+                        if (pendingImageCallId != null) {
+                            pendingImageCallId = null;
+                            resolveJs(callId, "{\"canceled\":true}");
+                        }
+                    })
+                    .show();
+        });
+    }
+
     private class SgcAndroidBridge {
         @JavascriptInterface
         public void call(String callId, String method, String payloadJson) {
@@ -445,7 +575,11 @@ public class MainActivity extends AppCompatActivity {
                             break;
                         }
                         case "scanHandwrittenBill": {
-                            resolveJs(callId, syncEngine.scanHandwrittenBill(payload).toString());
+                            if (payload.optString("base64Data", "").isEmpty() && lastPickedImageBase64 != null) {
+                                payload.put("base64Data", lastPickedImageBase64);
+                            }
+                            JSONObject scanRes = syncEngine.scanHandwrittenBill(payload);
+                            resolveJs(callId, scanRes.toString());
                             break;
                         }
                         case "openExternal": {
@@ -492,29 +626,7 @@ public class MainActivity extends AppCompatActivity {
                             break;
                         }
                         case "openImageDialog": {
-                            pendingImageCallId = callId;
-                            mainHandler.post(() -> {
-                                try {
-                                    // Prepare Camera capture target
-                                    File camFile = new File(getCacheDir(), "sgc_scan_" + System.currentTimeMillis() + ".jpg");
-                                    Uri camUri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", camFile);
-                                    pendingCameraPhotoUri = camUri;
-
-                                    Intent galleryIntent = new Intent(Intent.ACTION_GET_CONTENT);
-                                    galleryIntent.setType("image/*");
-
-                                    Intent cameraIntent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-                                    cameraIntent.putExtra(MediaStore.EXTRA_OUTPUT, camUri);
-                                    cameraIntent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-
-                                    Intent chooser = Intent.createChooser(galleryIntent, "Scan Challan — Camera or Gallery");
-                                    chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{cameraIntent});
-                                    imagePickerLauncher.launch(chooser);
-                                } catch (Exception e) {
-                                    pendingImageCallId = null;
-                                    resolveJs(callId, "{\"canceled\":true,\"error\":" + JSONObject.quote(e.getMessage()) + "}");
-                                }
-                            });
+                            showScanSourceDialog(callId);
                             break;
                         }
                         default:
