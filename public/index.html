@@ -96,14 +96,23 @@
     padding-right: 32px !important;
   }
 
-  /* ── MOBILE / PWA RESPONSIVE LAYOUT ──────────────────────────────────────── */
+  /* ── MOBILE / PWA NATIVE APP LAYOUT ──────────────────────────────────────── */
   .sgc-mobile-bottom-nav { display: none; }
   .sgc-mobile-backdrop { display: none; }
+  .sgc-mobile-brand { display: none; }
+  .sgc-mobile-bill-cards { display: none; }
+  .sgc-sync-short { display: none; }
   @media (max-width: 820px) {
+    html, body {
+      max-width: 100vw;
+      overflow-x: hidden;
+      background: #F1F5F9;
+      -webkit-tap-highlight-color: transparent;
+    }
     .sgc-sidebar {
       transform: translateX(-105%);
       transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-      width: 245px !important;
+      width: 255px !important;
       z-index: 300 !important;
     }
     .sgc-sidebar.open {
@@ -113,34 +122,102 @@
       display: block;
       position: fixed;
       inset: 0;
-      background: rgba(15, 23, 42, 0.55);
-      backdrop-filter: blur(2px);
+      background: rgba(15, 23, 42, 0.6);
+      backdrop-filter: blur(3px);
       z-index: 250;
     }
     .sgc-header {
       left: 0 !important;
+      right: 0 !important;
+      width: 100% !important;
       padding: 0 12px !important;
-      height: 58px !important;
+      height: 56px !important;
+      background: #101D3A !important;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+      box-shadow: 0 2px 12px rgba(0, 0, 0, 0.18) !important;
+    }
+    .sgc-header-menu-btn svg {
+      color: #FFFFFF !important;
+      stroke: #FFFFFF !important;
+    }
+    .sgc-mobile-brand {
+      display: flex !important;
+      align-items: center;
+      gap: 7px;
+      color: #FFFFFF;
+      font-weight: 800;
+      font-size: 14px;
+      letter-spacing: 0.2px;
+      white-space: nowrap;
     }
     .sgc-header-search {
-      width: 145px !important;
-      max-width: 42vw !important;
+      display: none !important;
     }
     .sgc-hide-mobile {
       display: none !important;
     }
-    .sgc-main {
-      margin-left: 0 !important;
-      margin-top: 58px !important;
-      padding: 14px 12px calc(82px + env(safe-area-inset-bottom)) !important;
-      max-width: 100vw !important;
-      overflow-x: hidden;
+    .sgc-sync-full {
+      display: none !important;
     }
-    .sgc-main table {
-      display: block;
-      overflow-x: auto;
+    .sgc-sync-short {
+      display: inline !important;
+    }
+    .sgc-sync-pill {
+      padding: 5px 10px !important;
+      font-size: 11px !important;
+      white-space: nowrap !important;
+      flex-shrink: 0 !important;
+    }
+    .sgc-install-btn {
+      padding: 5px 9px !important;
+      font-size: 11px !important;
+      white-space: nowrap !important;
+      flex-shrink: 0 !important;
+    }
+    .sgc-main {
+      width: 100% !important;
+      max-width: 100vw !important;
+      margin-left: 0 !important;
+      margin-top: 56px !important;
+      padding: 14px 12px calc(86px + env(safe-area-inset-bottom)) !important;
+      overflow-x: hidden !important;
+      background: #F1F5F9 !important;
+    }
+    .sgc-kpi-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+      gap: 10px !important;
+    }
+    .sgc-kpi-grid > :last-child {
+      grid-column: 1 / -1;
+    }
+    .sgc-kpi-grid .stat-card-animated {
+      padding: 12px !important;
+    }
+    .sgc-two-col,
+    .sgc-stack-mobile {
+      grid-template-columns: 1fr !important;
+      gap: 12px !important;
+    }
+    .sgc-desktop-only-table {
+      display: none !important;
+    }
+    .sgc-mobile-bill-cards {
+      display: flex !important;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .sgc-filter-strip {
+      display: flex !important;
+      flex-wrap: nowrap !important;
+      overflow-x: auto !important;
       -webkit-overflow-scrolling: touch;
-      white-space: nowrap;
+      gap: 6px !important;
+      padding-bottom: 4px;
+      width: 100% !important;
+    }
+    .sgc-filter-strip button {
+      white-space: nowrap !important;
+      flex-shrink: 0 !important;
     }
     .sgc-mobile-bottom-nav {
       display: flex;
@@ -150,11 +227,11 @@
       bottom: 0;
       background: #101D3A;
       border-top: 1px solid rgba(255, 255, 255, 0.12);
-      padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+      padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
       z-index: 200;
       justify-content: space-around;
       align-items: center;
-      box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.2);
+      box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.22);
     }
     .sgc-mobile-bottom-btn {
       background: transparent;
@@ -164,17 +241,17 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 3px;
-      font-size: 10px;
+      gap: 2px;
+      font-size: 10.5px;
       font-weight: 600;
-      padding: 5px 8px;
-      min-width: 56px;
-      border-radius: 10px;
+      padding: 5px 10px;
+      min-width: 58px;
+      border-radius: 12px;
       cursor: pointer;
     }
     .sgc-mobile-bottom-btn.active {
       color: #FFFFFF;
-      background: rgba(37, 99, 235, 0.35);
+      background: rgba(37, 99, 235, 0.4);
     }
   }
 </style>
@@ -2698,7 +2775,7 @@ function NewBillForm({ customers, bills, countMap, onSave, onSaveCustomer, editB
 
         {/* Customer selection row */}
         <div style={{ padding:'16px 24px', borderBottom:'1px solid #E2E8F0', background:'#FFFFFF' }}>
-          <div style={{ display:'grid', gridTemplateColumns:'36px 1fr 90px 1fr', gap:'0 14px', alignItems:'center' }}>
+          <div className="sgc-stack-mobile" style={{ display:'grid', gridTemplateColumns:'36px 1fr 90px 1fr', gap:'0 14px', alignItems:'center' }}>
             <span style={{ fontSize:13, color:'#14213D', fontWeight:700 }}>M/s.</span>
             <AutocompleteInput
               value={form.customer}
@@ -3141,9 +3218,9 @@ function BillsList({ bills, setBills, onEditBill, onCloneBill, customers, compan
       })()}
 
       {/* Filters bar */}
-      <div style={{ display:'flex', gap:10, marginBottom:20, flexWrap:'wrap', alignItems:'center', justifyContent:'space-between' }}>
-        <div style={{ display:'flex', gap:8, flexWrap:'wrap', alignItems:'center' }}>
-          <input style={{ ...S.input, maxWidth:260 }} value={search} onChange={e=>setSearch(e.target.value)} placeholder="🔍 Search Bill No, Party, Del No..." />
+      <div style={{ display:'flex', gap:10, marginBottom:16, flexWrap:'wrap', alignItems:'center', justifyContent:'space-between' }}>
+        <input style={{ ...S.input, maxWidth:320, flex:'1 1 220px' }} value={search} onChange={e=>setSearch(e.target.value)} placeholder="🔍 Search Bill No, Party, Del No..." />
+        <div className="sgc-filter-strip" style={{ display:'flex', gap:8, flexWrap:'wrap', alignItems:'center' }}>
           {[
             ['all', `All (${bills.length})`],
             ['pending', `Pending (${pendingCount})`],
@@ -3154,8 +3231,8 @@ function BillsList({ bills, setBills, onEditBill, onCloneBill, customers, compan
           ))}
         </div>
 
-        <div style={{ display:'flex', gap:6, alignItems:'center' }}>
-          <span style={{ fontSize:11, color:C.textMuted }}>Period:</span>
+        <div className="sgc-filter-strip" style={{ display:'flex', gap:6, alignItems:'center' }}>
+          <span style={{ fontSize:11, color:C.textMuted, whiteSpace:'nowrap' }}>Period:</span>
           {[
             ['all', 'All Time'],
             ['this-month', 'This Month'],
@@ -3166,8 +3243,76 @@ function BillsList({ bills, setBills, onEditBill, onCloneBill, customers, compan
         </div>
       </div>
 
-      {/* Bills Table */}
-      <div style={S.section}>
+      {/* Mobile Native Bill Cards (Phone App View) */}
+      <div className="sgc-mobile-bill-cards">
+        {list.map(b => {
+          const fin = getBillFinancials(b);
+          const matchedCust = customers.find(c => c.name.toLowerCase() === (b.customer||'').toLowerCase());
+          const statusColor = fin.computedStatus === 'paid' ? '#059669' : fin.computedStatus === 'partial' ? '#D97706' : '#DC2626';
+          const statusBg = fin.computedStatus === 'paid' ? '#ECFDF5' : fin.computedStatus === 'partial' ? '#FFFBEB' : '#FEF2F2';
+          const statusLabel = fin.computedStatus === 'paid' ? '✓ Paid' : fin.computedStatus === 'partial' ? '◐ Partial' : '⏳ Pending';
+          return (
+            <div key={`mob_${b.id}`} style={{ background:'#FFFFFF', border:'1px solid #E2E8F0', borderRadius:14, padding:'14px', boxShadow:'0 2px 8px rgba(15,23,42,0.04)' }}>
+              <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-start', gap:8, marginBottom:8 }}>
+                <div style={{ minWidth:0 }}>
+                  <div style={{ display:'flex', alignItems:'center', gap:8, flexWrap:'wrap' }}>
+                    <span style={{ fontSize:14, fontWeight:800, color:'#2563EB' }}>#{b.billNo}</span>
+                    <span style={{ fontSize:11.5, color:'#64748B', fontWeight:600 }}>{fmtDate(b.date)}</span>
+                  </div>
+                  <div style={{ fontSize:14.5, fontWeight:700, color:'#14213D', marginTop:3, wordBreak:'break-word' }}>
+                    {b.customer || 'Customer'}
+                  </div>
+                </div>
+                <button
+                  onClick={() => setPayModal(b)}
+                  style={{ background:statusBg, color:statusColor, border:`1px solid ${statusColor}33`, borderRadius:20, padding:'5px 11px', fontSize:11, fontWeight:700, whiteSpace:'nowrap', cursor:'pointer', flexShrink:0 }}
+                >
+                  {statusLabel}
+                </button>
+              </div>
+
+              <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', padding:'8px 10px', background:'#F8FAFC', borderRadius:10, marginBottom:10 }}>
+                <div>
+                  <div style={{ fontSize:10, color:'#64748B', fontWeight:600, textTransform:'uppercase' }}>Net Amount</div>
+                  <div style={{ fontSize:18, fontWeight:800, color:'#14213D' }}>{fmtINR(b.netAmount)}</div>
+                </div>
+                <div style={{ textAlign:'right' }}>
+                  <div style={{ fontSize:10, color:'#64748B', fontWeight:600 }}>
+                    {fin.balance > 0 ? 'Balance Due' : 'Collected'}
+                  </div>
+                  <div style={{ fontSize:13, fontWeight:700, color: fin.balance > 0 ? '#DC2626' : '#059669' }}>
+                    {fin.balance > 0 ? fmtINR(fin.balance) : fmtINR(fin.totalPaid)}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ display:'flex', gap:6, flexWrap:'wrap', justifyContent:'space-between', alignItems:'center' }}>
+                <div style={{ display:'flex', gap:6, flexWrap:'wrap' }}>
+                  {b.driveUrl ? (
+                    <button style={{ ...S.btn('drive'), padding:'6px 10px', fontSize:11 }} onClick={() => api.openExternal(b.driveUrl)}>☁ PDF</button>
+                  ) : (
+                    <button style={{ ...S.btn('drive'), padding:'6px 10px', fontSize:11 }} onClick={() => resync(b)}>↑ Sync</button>
+                  )}
+                  <button style={{ ...S.btn('whatsapp'), padding:'6px 10px', fontSize:11 }} onClick={() => api.openExternal(getWhatsAppShareUrl(b, matchedCust?.phone || ''))}>💬 Share</button>
+                  <button style={{ ...S.btn('blue'), padding:'6px 10px', fontSize:11 }} onClick={() => api.printBill(generateBillHTML(b, company))}>🖨 Print</button>
+                </div>
+                <div style={{ display:'flex', gap:6 }}>
+                  <button style={{ ...S.btn(), padding:'6px 10px', fontSize:11 }} onClick={() => onEditBill(b)}>✎ Edit</button>
+                  <button style={{ ...S.btn('danger'), padding:'6px 9px', fontSize:11 }} onClick={() => del(b.id)}>✕</button>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+        {list.length === 0 && (
+          <div style={{ background:'#FFFFFF', borderRadius:14, padding:32, textAlign:'center', color:C.textMuted, border:'1px solid #E2E8F0' }}>
+            No bills match criteria
+          </div>
+        )}
+      </div>
+
+      {/* Bills Table (Desktop View) */}
+      <div className="sgc-desktop-only-table" style={S.section}>
         <div style={{ overflowX:'auto' }}>
           <table style={{ width:'100%', minWidth:980, borderCollapse:'collapse' }}>
             <thead><tr>
@@ -3355,7 +3500,7 @@ function AnalyticsPage({ bills, customers }) {
         </div>
       </div>
 
-      <div style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(420px,1fr))', gap:20 }}>
+      <div className="sgc-two-col" style={{ display:'grid', gridTemplateColumns:'repeat(auto-fit,minmax(420px,1fr))', gap:20 }}>
         {/* Top Customers */}
         <div style={S.section}>
           <div style={S.secTitle}>🏆 Top Customers by Revenue</div>
@@ -3558,7 +3703,7 @@ Kindly file GSTR-3B / GSTR-1.`;
   return (
     <div>
       {/* Mid Row: Monthly GST Tax Radar (Left) + Quick Stats (Right) */}
-      <div style={{ display:'grid', gridTemplateColumns:'2.1fr 1fr', gap:18, marginBottom:20 }}>
+      <div className="sgc-two-col" style={{ display:'grid', gridTemplateColumns:'2.1fr 1fr', gap:18, marginBottom:20 }}>
         {/* Monthly GST Tax Radar Panel */}
         <div style={{ ...S.section, marginBottom:0 }}>
           <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-start', marginBottom:14 }}>
@@ -3585,7 +3730,7 @@ Kindly file GSTR-3B / GSTR-1.`;
           </div>
 
           {/* Side-by-Side Dual Month Cards */}
-          <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:14 }}>
+          <div className="sgc-stack-mobile" style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:14 }}>
             {/* Previous Month Card */}
             <div style={{ background:'#F8FAFC', border:'1px solid #E2E8F0', borderRadius:12, padding:'16px 18px' }}>
               <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:8 }}>
@@ -3693,7 +3838,7 @@ Kindly file GSTR-3B / GSTR-1.`;
       </div>
 
       {/* Lower Row: Month-wise GST Breakdown (Donut) + Monthly Status Card */}
-      <div style={{ display:'grid', gridTemplateColumns:'1.1fr 1.5fr', gap:18, marginBottom:20 }}>
+      <div className="sgc-two-col" style={{ display:'grid', gridTemplateColumns:'1.1fr 1.5fr', gap:18, marginBottom:20 }}>
         {/* Month-wise GST Breakdown (Donut Chart) */}
         <div style={{ ...S.section, marginBottom:0 }}>
           <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:14 }}>
@@ -4110,7 +4255,7 @@ function Dashboard({ bills, onNewBill, onShowLedger, customers, company, onDelet
       </div>
 
       {/* 5 Financial KPI Cards */}
-      <div style={{ display:'grid', gridTemplateColumns:'repeat(5, minmax(0, 1fr))', gap:14, marginBottom:20 }}>
+      <div className="sgc-kpi-grid" style={{ display:'grid', gridTemplateColumns:'repeat(5, minmax(0, 1fr))', gap:14, marginBottom:20 }}>
         {/* Card 1: Total Billed */}
         <div style={S.card()} className="stat-card-animated">
           <div style={{ display:'flex', alignItems:'center', gap:10, marginBottom:10 }}>
@@ -4907,10 +5052,14 @@ function App() {
         zIndex: 90,
         boxShadow: '0 1px 3px rgba(0,0,0,0.02)'
       }}>
-        {/* Left: Hamburger & Global Search */}
-        <div style={{ display:'flex', alignItems:'center', gap:12 }}>
-          <div onClick={() => setMobileNavOpen(v => !v)} style={{ cursor:'pointer', color:'#64748B', padding:4 }} title="Toggle Menu">
+        {/* Left: Hamburger, Mobile App Brand & Desktop Search */}
+        <div style={{ display:'flex', alignItems:'center', gap:10, minWidth:0 }}>
+          <div className="sgc-header-menu-btn" onClick={() => setMobileNavOpen(v => !v)} style={{ cursor:'pointer', color:'#64748B', padding:4, display:'flex', alignItems:'center' }} title="Toggle Menu">
             <Icons.Menu size={20} color="#64748B" />
+          </div>
+          <div className="sgc-mobile-brand">
+            <span style={{ width:26, height:26, borderRadius:7, background:'#2563EB', display:'inline-flex', alignItems:'center', justifyContent:'center', fontSize:13 }}>⚡</span>
+            <span>SGC Billing</span>
           </div>
           <div className="sgc-header-search" style={{ position:'relative', width: 340 }}>
             <div style={{ position:'absolute', left: 12, top: 10 }}>
@@ -4937,19 +5086,21 @@ function App() {
         </div>
 
         {/* Right: Drive Status, Links, Notifications, Profile Avatar */}
-        <div style={{ display:'flex', alignItems:'center', gap:14 }}>
+        <div style={{ display:'flex', alignItems:'center', gap:8 }}>
           {/* Drive Status & 2-Way Cloud Sync Pill */}
           <div
+            className="sgc-sync-pill"
             onClick={handleManualCloudSync}
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: 6,
+              gap: 5,
               padding: '5px 12px',
               borderRadius: 20,
               fontSize: 11.5,
               fontWeight: 600,
               cursor: 'pointer',
+              whiteSpace: 'nowrap',
               background: driveConnected ? (cloudSyncStatus === 'synced' ? '#ECFDF5' : '#EFF6FF') : '#FFFBEB',
               color: driveConnected ? (cloudSyncStatus === 'synced' ? '#059669' : '#0284C7') : '#D97706',
               border: driveConnected ? (cloudSyncStatus === 'synced' ? '1px solid #A7F3D0' : '1px solid #BAE6FD') : '1px solid #FDE68A'
@@ -4957,7 +5108,7 @@ function App() {
             title={driveConnected ? "2-Way Google Drive Auto-Sync active (Windows ↔ Linux). Click to sync now." : "⚠ Drive Offline! Click here to Reconnect"}
           >
             <span>{cloudSyncStatus === 'syncing' ? '🔄' : '☁️'}</span>
-            <span>
+            <span className="sgc-sync-full">
               {!driveConnected
                 ? 'Drive Offline'
                 : cloudSyncStatus === 'syncing'
@@ -4966,15 +5117,19 @@ function App() {
                     ? 'Drive Auto-Synced ✓'
                     : 'Drive Connected (Sync)'}
             </span>
+            <span className="sgc-sync-short">
+              {!driveConnected ? 'Offline' : cloudSyncStatus === 'syncing' ? 'Syncing' : 'Synced ✓'}
+            </span>
           </div>
 
           {canInstallPwa && (
             <button
-              style={{ ...S.btn('blue'), padding: '6px 12px', fontSize: 11.5, fontWeight: 700 }}
+              className="sgc-install-btn"
+              style={{ ...S.btn('blue'), padding: '6px 12px', fontSize: 11.5, fontWeight: 700, whiteSpace:'nowrap' }}
               onClick={handleInstallPwa}
               title="Install SGC Billing as a Home Screen App"
             >
-              📲 Install App
+              📲 Install
             </button>
           )}
 
@@ -4994,7 +5149,7 @@ function App() {
           </div>
 
           {/* User Profile Avatar */}
-          <div style={{
+          <div className="sgc-hide-mobile" style={{
             width: 32,
             height: 32,
             borderRadius: '50%',
@@ -5548,7 +5703,7 @@ function CustomersPage({ customers, bills, setCustomers, onShowLedger, onEditBil
     <div className="fade-in">
       <div style={S.section}>
         <div style={S.secTitle}>Add New Customer / Yarn Party</div>
-        <div style={{ display:'grid', gridTemplateColumns:'1.5fr 1fr 1fr auto', gap:12, alignItems:'flex-end' }}>
+        <div className="sgc-stack-mobile" style={{ display:'grid', gridTemplateColumns:'1.5fr 1fr 1fr auto', gap:12, alignItems:'flex-end' }}>
           <div><label style={S.label}>Party / Mill Name</label><input style={S.input} value={nm} onChange={e=>setNm(e.target.value)} placeholder="e.g. Unity Exports" /></div>
           <div><label style={S.label}>GST Number</label><input style={S.input} value={gst} onChange={e=>setGst(e.target.value)} placeholder="33XXXXX..." /></div>
           <div><label style={S.label}>Phone Number</label><input style={S.input} value={phone} onChange={e=>setPhone(e.target.value)} placeholder="98XXXXXXXX" /></div>
@@ -5768,7 +5923,7 @@ function SettingsPage({ countMap, setCountMap, driveConnected, onDriveConnect, o
       {/* Count Map */}
       <div style={S.section}>
         <div style={S.secTitle}>Count → Kazhi Calculation Mapping</div>
-        <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr auto', gap:10, alignItems:'flex-end', marginBottom:16 }}>
+        <div className="sgc-stack-mobile" style={{ display:'grid', gridTemplateColumns:'1fr 1fr auto', gap:10, alignItems:'flex-end', marginBottom:16 }}>
           <div><label style={S.label}>Yarn Count (e.g. 17s)</label><input style={S.input} value={newCount} onChange={e=>setNewCount(e.target.value)} placeholder="17s" /></div>
           <div><label style={S.label}>Kazhi per Kattu</label><input style={S.input} type="number" value={newKazhi} onChange={e=>setNewKazhi(e.target.value)} placeholder="17" /></div>
           <button style={S.btn('primary')} onClick={addCount}>+ Add Mapping</button>
@@ -5791,7 +5946,7 @@ function SettingsPage({ countMap, setCountMap, driveConnected, onDriveConnect, o
       {/* Company Profile Settings */}
       <div style={S.section}>
         <div style={S.secTitle}>🏢 Company Profile & Bank Details</div>
-        <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:14, marginBottom:14 }}>
+        <div className="sgc-stack-mobile" style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:14, marginBottom:14 }}>
           <div><label style={S.label}>Company Name</label><input style={S.input} value={compEdit.name} onChange={e=>setCompEdit({...compEdit, name:e.target.value})} /></div>
           <div><label style={S.label}>GSTIN</label><input style={S.input} value={compEdit.gstin} onChange={e=>setCompEdit({...compEdit, gstin:e.target.value})} /></div>
           <div><label style={S.label}>Address</label><input style={S.input} value={compEdit.address} onChange={e=>setCompEdit({...compEdit, address:e.target.value})} /></div>

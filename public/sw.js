@@ -1,5 +1,5 @@
 // SGC Billing PWA Service Worker — Network-First (never serves stale financial data)
-const CACHE_NAME = 'sgc-billing-shell-v1';
+const CACHE_NAME = 'sgc-billing-shell-v2';
 const SHELL_ASSETS = [
   '/',
   '/manifest.webmanifest',
