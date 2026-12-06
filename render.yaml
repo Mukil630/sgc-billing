@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: sgc-billing-mobile
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: singapore
+    healthCheckPath: /api/health
+    envVars:
+      - key: CLOUD_MODE
+        value: "true"
+      - key: DRIVE_MAIN_BILLS_FOLDER_ID
+        value: 11KMBP0HHa2AFl30zjL8-a_-BQk9MgWM9
+      - key: SGC_APP_PIN
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REFRESH_TOKEN
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false

@@ -2,7 +2,14 @@
 <html lang="en-IN">
 <head>
 <meta charset="UTF-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<meta name="theme-color" content="#101D3A"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="SGC Billing"/>
+<link rel="manifest" href="/manifest.webmanifest"/>
+<link rel="icon" type="image/png" href="/icons/icon-192.png"/>
+<link rel="apple-touch-icon" href="/icons/icon-192.png"/>
 <title>SGC Billing — Enterprise Financial Management & Invoicing</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -88,6 +95,88 @@
     background-size: 14px;
     padding-right: 32px !important;
   }
+
+  /* ── MOBILE / PWA RESPONSIVE LAYOUT ──────────────────────────────────────── */
+  .sgc-mobile-bottom-nav { display: none; }
+  .sgc-mobile-backdrop { display: none; }
+  @media (max-width: 820px) {
+    .sgc-sidebar {
+      transform: translateX(-105%);
+      transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+      width: 245px !important;
+      z-index: 300 !important;
+    }
+    .sgc-sidebar.open {
+      transform: translateX(0);
+    }
+    .sgc-mobile-backdrop {
+      display: block;
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.55);
+      backdrop-filter: blur(2px);
+      z-index: 250;
+    }
+    .sgc-header {
+      left: 0 !important;
+      padding: 0 12px !important;
+      height: 58px !important;
+    }
+    .sgc-header-search {
+      width: 145px !important;
+      max-width: 42vw !important;
+    }
+    .sgc-hide-mobile {
+      display: none !important;
+    }
+    .sgc-main {
+      margin-left: 0 !important;
+      margin-top: 58px !important;
+      padding: 14px 12px calc(82px + env(safe-area-inset-bottom)) !important;
+      max-width: 100vw !important;
+      overflow-x: hidden;
+    }
+    .sgc-main table {
+      display: block;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      white-space: nowrap;
+    }
+    .sgc-mobile-bottom-nav {
+      display: flex;
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: #101D3A;
+      border-top: 1px solid rgba(255, 255, 255, 0.12);
+      padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+      z-index: 200;
+      justify-content: space-around;
+      align-items: center;
+      box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.2);
+    }
+    .sgc-mobile-bottom-btn {
+      background: transparent;
+      border: none;
+      color: #94A3B8;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      font-size: 10px;
+      font-weight: 600;
+      padding: 5px 8px;
+      min-width: 56px;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+    .sgc-mobile-bottom-btn.active {
+      color: #FFFFFF;
+      background: rgba(37, 99, 235, 0.35);
+    }
+  }
 </style>
 </head>
 <body>
@@ -96,20 +185,56 @@
 
 const { useState, useEffect, useRef, useMemo, useCallback } = React;
 
-// ── ELECTRON / BROWSER BRIDGE ────────────────────────────────────────────────
+// ── ELECTRON / MOBILE PWA HTTP BRIDGE ────────────────────────────────────────
 const isElectron = !!window.electronAPI;
+const isHttpApp = !isElectron && typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol);
+
+async function apiFetch(url, opts = {}) {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    ...opts,
+  });
+  return await res.json();
+}
+
 const api = window.electronAPI || {
-  storeGet: async (k) => { try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : null; } catch { return null; } },
-  storeSet: async (k, v) => { localStorage.setItem(k, JSON.stringify(v)); },
-  saveAndUploadBill: async ({ billData }) => ({ success: true, browserSaved: true, message: 'Saved in local storage' }),
-  deleteBillFromDrive: async ({ billData }) => ({ success: true, message: 'Deleted' }),
+  storeGet: async (k) => {
+    if (isHttpApp) {
+      try {
+        const d = await apiFetch(`/api/store/${encodeURIComponent(k)}`);
+        return d && d.value !== undefined ? d.value : null;
+      } catch { return null; }
+    }
+    try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : null; } catch { return null; }
+  },
+  storeSet: async (k, v) => {
+    if (isHttpApp) {
+      await apiFetch(`/api/store/${encodeURIComponent(k)}`, { method: 'POST', body: JSON.stringify({ value: v }) });
+      return true;
+    }
+    localStorage.setItem(k, JSON.stringify(v));
+    return true;
+  },
+  saveAndUploadBill: async (payload) => {
+    if (isHttpApp) {
+      return await apiFetch('/api/save-and-upload-bill', { method: 'POST', body: JSON.stringify(payload) });
+    }
+    return { success: true, browserSaved: true, message: 'Saved in local storage' };
+  },
+  deleteBillFromDrive: async (payload) => {
+    if (isHttpApp) {
+      return await apiFetch('/api/delete-bill-from-drive', { method: 'POST', body: JSON.stringify(payload) });
+    }
+    return { success: true, message: 'Deleted' };
+  },
   syncAllBills: async ({ billPayloads }) => ({ success: true, summary: { total: billPayloads.length, synced: billPayloads.length, updated: 0, failed: 0, results: [] } }),
   gmailAuthStart: async () => ({ success: true, message: 'Gmail auth requires Electron desktop app' }),
   gmailAuthExchange: async () => ({ success: false, error: 'Gmail auth requires Electron desktop app' }),
   gmailAuthStatus: async () => ({ connected: false }),
   gmailAuthDisconnect: async () => ({ success: true }),
   gmailScan: async () => ({ success: false, error: 'Gmail sync requires Electron desktop app' }),
-   saveLocalPdf: async ({ billData, htmlContent }) => {
+  saveLocalPdf: async ({ billData, htmlContent }) => {
     const printWin = window.open('', '_blank', 'width=900,height=800');
     if (printWin) {
       printWin.document.open();
@@ -121,7 +246,18 @@ const api = window.electronAPI || {
     return { success: false, error: 'Popup blocked' };
   },
   generateMonthEndAuditorPdf: async () => ({ success: true, message: 'Auditor PDF generated in desktop app' }),
-  organizeDriveBills: async () => ({ success: true, report: { total: 0, moved: 0, alreadyInPlace: 0 } }),
+  organizeDriveBills: async () => {
+    if (isHttpApp) {
+      return await apiFetch('/api/organize-drive-bills', { method: 'POST', body: '{}' });
+    }
+    return { success: true, report: { total: 0, moved: 0, alreadyInPlace: 0 } };
+  },
+  ensureMonthFolder: async () => {
+    if (isHttpApp) {
+      return await apiFetch('/api/ensure-month-folder', { method: 'POST', body: '{}' });
+    }
+    return { success: true };
+  },
   exportFile: async ({ defaultName, content, extension }) => {
     const blob = new Blob([content], { type: extension === 'json' ? 'application/json' : 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -153,11 +289,48 @@ const api = window.electronAPI || {
       input.click();
     });
   },
-  googleAuthStart: async () => ({ success: false, error: 'Google Drive sync is available in Electron Desktop app' }),
-  googleAuthExchange: async () => ({ success: false, error: 'Google Drive sync is available in Electron Desktop app' }),
-  googleAuthStatus: async () => ({ connected: false }),
+  openImageDialog: async () => {
+    return new Promise((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'image/*';
+      input.capture = 'environment';
+      input.onchange = async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return resolve({ canceled: true });
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = String(reader.result || '');
+          const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+          resolve({ canceled: false, base64, mimeType: file.type || 'image/jpeg', fileName: file.name, dataUrl });
+        };
+        reader.onerror = () => resolve({ canceled: true, error: 'Failed reading image' });
+        reader.readAsDataURL(file);
+      };
+      input.click();
+    });
+  },
+  scanHandwrittenBill: async (payload) => {
+    if (isHttpApp) {
+      return await apiFetch('/api/scan-handwritten-bill', { method: 'POST', body: JSON.stringify(payload) });
+    }
+    return { success: false, error: 'AI scanner requires desktop or server mode' };
+  },
+  googleAuthStart: async () => ({ success: false, error: 'Google Drive is pre-authenticated on server' }),
+  googleAuthExchange: async () => ({ success: false, error: 'Google Drive is pre-authenticated on server' }),
+  googleAuthStatus: async () => {
+    if (isHttpApp) {
+      try { return await apiFetch('/api/google/status'); } catch { return { connected: false }; }
+    }
+    return { connected: false };
+  },
   googleAuthDisconnect: async () => ({ success: true }),
-  syncCloudDb: async () => ({ success: false, error: 'Cloud DB sync requires Electron desktop app' }),
+  syncCloudDb: async () => {
+    if (isHttpApp) {
+      return await apiFetch('/api/sync-cloud-db', { method: 'POST', body: '{}' });
+    }
+    return { success: false, error: 'Cloud DB sync requires desktop or server mode' };
+  },
   onCloudStateUpdated: () => {},
   openExternal: async (url) => window.open(url, '_blank'),
   printBill: async (html) => {
@@ -4192,7 +4365,7 @@ function App() {
   const [editBill, setEditBill]     = useState(null);
   const [ledgerCustomer, setLedger] = useState(null);
   const [loaded, setLoaded]         = useState(false);
-  const [videoDone, setVideoDone]   = useState(false);
+  const [videoDone, setVideoDone]   = useState(!isElectron);
   const [videoProgress, setVideoProgress] = useState(0);
   const [syncingAll, setSyncingAll] = useState(false);
   const [cloudSyncStatus, setCloudSyncStatus] = useState('idle');
@@ -4200,31 +4373,87 @@ function App() {
   const [showSequenceModal, setShowSequenceModal] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
   const [triggerAiScan, setTriggerAiScan] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [deferredPrompt, setDeferredPrompt] = useState(null);
+  const [canInstallPwa, setCanInstallPwa] = useState(false);
+  const [pinLocked, setPinLocked] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
+
+  const loadAppData = useCallback(async () => {
+    const b   = await api.storeGet('sgc-bills');
+    const c   = await api.storeGet('sgc-customers');
+    const cm  = await api.storeGet('sgc-countmap');
+    const fi  = await api.storeGet('drive-folder-id');
+    const comp = await api.storeGet('sgc-company-profile');
+    if (b)    setBills(b);
+    if (c)    setCustomers(c);
+    if (cm)   setCountMap(cm);
+    if (fi)   setFolderId(fi);
+    if (comp) setCompany(comp);
+    const { connected } = await api.googleAuthStatus();
+    setDrive(connected);
+    if (connected && api.ensureMonthFolder) {
+      api.ensureMonthFolder().catch(() => {});
+    }
+    if (connected && api.syncCloudDb) {
+      setCloudSyncStatus('syncing');
+      api.syncCloudDb().then(async (res) => {
+        if (res && res.success) {
+          const fb = await api.storeGet('sgc-bills');
+          const fc = await api.storeGet('sgc-customers');
+          if (Array.isArray(fb)) setBills(fb);
+          if (Array.isArray(fc)) setCustomers(fc);
+          setCloudSyncStatus('synced');
+        } else {
+          setCloudSyncStatus('idle');
+        }
+      }).catch(() => setCloudSyncStatus('idle'));
+    }
+    setLoaded(true);
+  }, []);
+
+  useEffect(() => {
+    // Register PWA Service Worker & install handlers in browser/phone mode
+    if (isHttpApp) {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+      }
+      const isStandalone = window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
+      if (!isStandalone && typeof navigator.install === 'function') {
+        setCanInstallPwa(true);
+      }
+      const onBip = (e) => {
+        e.preventDefault();
+        setDeferredPrompt(e);
+        setCanInstallPwa(true);
+      };
+      const onInstalled = () => {
+        setDeferredPrompt(null);
+        setCanInstallPwa(false);
+      };
+      window.addEventListener('beforeinstallprompt', onBip);
+      window.addEventListener('appinstalled', onInstalled);
+      return () => {
+        window.removeEventListener('beforeinstallprompt', onBip);
+        window.removeEventListener('appinstalled', onInstalled);
+      };
+    }
+  }, []);
 
   useEffect(() => {
     (async () => {
-      const b   = await api.storeGet('sgc-bills');
-      const c   = await api.storeGet('sgc-customers');
-      const cm  = await api.storeGet('sgc-countmap');
-      const fi  = await api.storeGet('drive-folder-id');
-      const comp = await api.storeGet('sgc-company-profile');
-      if (b)    setBills(b);
-      if (c)    setCustomers(c);
-      if (cm)   setCountMap(cm);
-      if (fi)   setFolderId(fi);
-      if (comp) setCompany(comp);
-      const { connected } = await api.googleAuthStatus();
-      setDrive(connected);
-      if (connected && api.ensureMonthFolder) {
-        api.ensureMonthFolder().catch(() => {});
+      if (isHttpApp) {
+        try {
+          const st = await apiFetch('/api/auth/status');
+          if (st && st.pinRequired && !st.authenticated) {
+            setPinLocked(true);
+            setLoaded(true);
+            return;
+          }
+        } catch (_) {}
       }
-      if (connected && api.syncCloudDb) {
-        setCloudSyncStatus('syncing');
-        api.syncCloudDb().then((res) => {
-          setCloudSyncStatus(res && res.success ? 'synced' : 'idle');
-        }).catch(() => setCloudSyncStatus('idle'));
-      }
-      setLoaded(true);
+      await loadAppData();
     })();
 
     if (api.onBillsUpdated) {
@@ -4240,7 +4469,43 @@ function App() {
         setCloudSyncStatus('synced');
       });
     }
-  }, []);
+  }, [loadAppData]);
+
+  const handleInstallPwa = async () => {
+    try {
+      if (typeof navigator.install === 'function') {
+        await navigator.install();
+        setCanInstallPwa(false);
+        return;
+      }
+      if (deferredPrompt) {
+        deferredPrompt.prompt();
+        const choice = await deferredPrompt.userChoice;
+        if (choice && choice.outcome === 'accepted') {
+          setCanInstallPwa(false);
+          setDeferredPrompt(null);
+        }
+      }
+    } catch (_) {}
+  };
+
+  const handlePinUnlock = async (e) => {
+    e.preventDefault();
+    setPinError('');
+    try {
+      const res = await apiFetch('/api/auth/login', { method: 'POST', body: JSON.stringify({ pin: pinInput }) });
+      if (res && res.success) {
+        setPinLocked(false);
+        setPinInput('');
+        setLoaded(false);
+        await loadAppData();
+      } else {
+        setPinError('Incorrect PIN. Try again.');
+      }
+    } catch (_) {
+      setPinError('Connection error.');
+    }
+  };
 
   const handleManualCloudSync = async () => {
     if (!driveConnected) {
@@ -4389,6 +4654,31 @@ function App() {
     }
   };
 
+  if (pinLocked) {
+    return (
+      <div style={{ position:'fixed', inset:0, background:'#090d16', display:'flex', alignItems:'center', justifyContent:'center', padding:20, zIndex:9999 }}>
+        <form onSubmit={handlePinUnlock} style={{ width:'100%', maxWidth:360, background:'#101D3A', border:'1px solid rgba(56,189,248,0.3)', borderRadius:18, padding:'28px 24px', textAlign:'center', boxShadow:'0 20px 60px rgba(0,0,0,0.6)' }}>
+          <div style={{ fontSize:36, marginBottom:8 }}>🔐</div>
+          <h2 style={{ color:'#FFFFFF', fontSize:18, fontWeight:800, marginBottom:4 }}>SGC Billing Vault</h2>
+          <p style={{ color:'#94A3B8', fontSize:12, marginBottom:18 }}>Sri Ganapathi Colours — Enter PIN to unlock</p>
+          <input
+            type="password"
+            inputMode="numeric"
+            autoFocus
+            value={pinInput}
+            onChange={(e) => setPinInput(e.target.value)}
+            placeholder="Enter PIN"
+            style={{ width:'100%', padding:'12px 14px', fontSize:18, letterSpacing:6, textAlign:'center', borderRadius:10, border:'1px solid rgba(255,255,255,0.2)', background:'#0B1325', color:'#FFFFFF', marginBottom:12 }}
+          />
+          {pinError && <div style={{ color:'#F87171', fontSize:12, marginBottom:10 }}>{pinError}</div>}
+          <button type="submit" style={{ width:'100%', padding:'12px', borderRadius:10, border:'none', background:'#2563EB', color:'#FFFFFF', fontWeight:700, fontSize:14, cursor:'pointer' }}>
+            Unlock SGC Billing →
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   if (!loaded || !videoDone) {
     return (
       <div style={{ position:'fixed', inset:0, background:'#06070d', zIndex:9999, display:'flex', flexDirection:'column', alignItems:'center', justifyContent:'center', padding:20 }}>
@@ -4443,8 +4733,10 @@ function App() {
 
   return (
     <div style={S.app}>
+      {mobileNavOpen && <div className="sgc-mobile-backdrop" onClick={() => setMobileNavOpen(false)} />}
+
       {/* ── LEFT FIXED SIDEBAR ── */}
-      <aside style={{
+      <aside className={`sgc-sidebar${mobileNavOpen ? ' open' : ''}`} style={{
         position: 'fixed',
         left: 0,
         top: 0,
@@ -4481,6 +4773,7 @@ function App() {
                   onClick={() => {
                     if (item.id === 'new') setEditBill(null);
                     setTab(item.id);
+                    setMobileNavOpen(false);
                   }}
                   style={{
                     width: '100%',
@@ -4514,7 +4807,7 @@ function App() {
               Shortcuts
             </div>
             <button
-              onClick={() => { setEditBill(null); setTab('new'); }}
+              onClick={() => { setEditBill(null); setTab('new'); setMobileNavOpen(false); }}
               style={{
                 width: '100%',
                 display: 'flex',
@@ -4599,7 +4892,7 @@ function App() {
       </aside>
 
       {/* ── TOP HEADER BAR ── */}
-      <header style={{
+      <header className="sgc-header" style={{
         position: 'fixed',
         top: 0,
         left: 205,
@@ -4615,11 +4908,11 @@ function App() {
         boxShadow: '0 1px 3px rgba(0,0,0,0.02)'
       }}>
         {/* Left: Hamburger & Global Search */}
-        <div style={{ display:'flex', alignItems:'center', gap:16 }}>
-          <div style={{ cursor:'pointer', color:'#64748B' }}>
+        <div style={{ display:'flex', alignItems:'center', gap:12 }}>
+          <div onClick={() => setMobileNavOpen(v => !v)} style={{ cursor:'pointer', color:'#64748B', padding:4 }} title="Toggle Menu">
             <Icons.Menu size={20} color="#64748B" />
           </div>
-          <div style={{ position:'relative', width: 340 }}>
+          <div className="sgc-header-search" style={{ position:'relative', width: 340 }}>
             <div style={{ position:'absolute', left: 12, top: 10 }}>
               <Icons.Search size={15} color="#94A3B8" />
             </div>
@@ -4675,7 +4968,18 @@ function App() {
             </span>
           </div>
 
+          {canInstallPwa && (
+            <button
+              style={{ ...S.btn('blue'), padding: '6px 12px', fontSize: 11.5, fontWeight: 700 }}
+              onClick={handleInstallPwa}
+              title="Install SGC Billing as a Home Screen App"
+            >
+              📲 Install App
+            </button>
+          )}
+
           <button
+            className="sgc-hide-mobile"
             style={{ ...S.btn('secondary'), padding: '6px 12px', fontSize: 11.5 }}
             onClick={() => api.openExternal('https://drive.google.com/drive/folders/11KMBP0HHa2AFl30zjL8-a_-BQk9MgWM9?usp=drive_link')}
             title="Open Mukil's Master Main Bills Drive Vault"
@@ -4684,7 +4988,7 @@ function App() {
           </button>
 
           {/* Notification Bell */}
-          <div style={{ position: 'relative', cursor: 'pointer', padding: 6 }}>
+          <div className="sgc-hide-mobile" style={{ position: 'relative', cursor: 'pointer', padding: 6 }}>
             <Icons.Bell size={18} color="#64748B" />
             <span style={{ position:'absolute', top:5, right:5, width:7, height:7, borderRadius:'50%', background:'#EF4444' }} />
           </div>
@@ -4709,7 +5013,7 @@ function App() {
       </header>
 
       {/* ── MAIN SCROLLABLE WORKSPACE ── */}
-      <main style={{
+      <main className="sgc-main" style={{
         marginLeft: 205,
         marginTop: 62,
         padding: '26px 32px',
@@ -4755,6 +5059,34 @@ function App() {
         {showMonthEnd   && <MonthEndModal bills={bills} company={company} onClose={()=>setShowMonthEnd(false)} />}
         {showSequenceModal && <BillSequenceModal bills={bills} setBills={setBills} company={company} driveConnected={driveConnected} onClose={()=>setShowSequenceModal(false)} />}
       </main>
+
+      {/* ── MOBILE BOTTOM NAVIGATION BAR (Phone PWA) ── */}
+      <nav className="sgc-mobile-bottom-nav" aria-label="Mobile navigation">
+        <button className={`sgc-mobile-bottom-btn${tab === 'dashboard' ? ' active' : ''}`} onClick={() => setTab('dashboard')}>
+          <span style={{ fontSize: 16 }}>📊</span>
+          <span>Home</span>
+        </button>
+        <button className={`sgc-mobile-bottom-btn${tab === 'bills' ? ' active' : ''}`} onClick={() => setTab('bills')}>
+          <span style={{ fontSize: 16 }}>🧾</span>
+          <span>Bills</span>
+        </button>
+        <button
+          className={`sgc-mobile-bottom-btn${tab === 'new' ? ' active' : ''}`}
+          onClick={() => { setEditBill(null); setTab('new'); }}
+          style={{ background: '#2563EB', color: '#FFFFFF', borderRadius: 12, padding: '6px 12px' }}
+        >
+          <span style={{ fontSize: 16 }}>➕</span>
+          <span>New Bill</span>
+        </button>
+        <button className={`sgc-mobile-bottom-btn${tab === 'gst' ? ' active' : ''}`} onClick={() => setTab('gst')}>
+          <span style={{ fontSize: 16 }}>🏛️</span>
+          <span>GST</span>
+        </button>
+        <button className={`sgc-mobile-bottom-btn${tab === 'customers' ? ' active' : ''}`} onClick={() => setTab('customers')}>
+          <span style={{ fontSize: 16 }}>👥</span>
+          <span>Parties</span>
+        </button>
+      </nav>
     </div>
   );
 }
