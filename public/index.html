@@ -2733,13 +2733,44 @@ function BillsList({ bills, setBills, onEditBill, onCloneBill, customers, compan
     });
   };
 
+  const handleRecheckDriveBills = async () => {
+    setOrganizing(true);
+    setOrgMessage('Checking Google Drive for new bills...');
+    try {
+      const res = await api.syncCloudDb();
+      if (res && res.success) {
+        const freshBills = await api.storeGet('sgc-bills');
+        if (Array.isArray(freshBills)) setBills(freshBills);
+        if (res.importedCount > 0) {
+          setOrgMessage(`✅ Added ${res.importedCount} new bill(s) from Drive: #${(res.importedBillNos || []).join(', #')}`);
+        } else {
+          setOrgMessage(`✅ Drive checked! All ${res.totalBills || (freshBills ? freshBills.length : bills.length)} bills are up to date.`);
+        }
+      } else {
+        setOrgMessage(`⚠ ${(res && res.error) || 'Failed to check Drive'}`);
+      }
+    } catch (e) {
+      setOrgMessage(`⚠ ${e.message}`);
+    }
+    setOrganizing(false);
+    setTimeout(() => setOrgMessage(''), 7000);
+  };
+
   const handleOrganizeDrive = async () => {
     setOrganizing(true);
-    setOrgMessage('Organizing Drive folders...');
+    setOrgMessage('Syncing Drive bills & month folders...');
     try {
+      const syncRes = api.syncCloudDb ? await api.syncCloudDb() : null;
+      if (syncRes && syncRes.success) {
+        const freshBills = await api.storeGet('sgc-bills');
+        if (Array.isArray(freshBills)) setBills(freshBills);
+      }
       const res = await api.organizeDriveBills();
       if (res.success) {
-        setOrgMessage(`✅ Organized! Moved ${res.report?.moved || 0} bills, ${res.report?.alreadyInPlace || 0} already in month folders.`);
+        const importedNote = (syncRes && syncRes.importedCount > 0)
+          ? ` + Imported ${syncRes.importedCount} new bill(s) from Drive (#${(syncRes.importedBillNos || []).join(', #')})!`
+          : '';
+        setOrgMessage(`✅ Organized! Moved ${res.report?.moved || 0} bills, ${res.report?.alreadyInPlace || 0} already in month folders.${importedNote}`);
       } else {
         setOrgMessage(`⚠ ${res.error || 'Failed to organize'}`);
       }
@@ -2747,7 +2778,7 @@ function BillsList({ bills, setBills, onEditBill, onCloneBill, customers, compan
       setOrgMessage(`⚠ ${e.message}`);
     }
     setOrganizing(false);
-    setTimeout(() => setOrgMessage(''), 5000);
+    setTimeout(() => setOrgMessage(''), 6000);
   };
 
   // Month Folders Breakdown
@@ -2822,6 +2853,9 @@ function BillsList({ bills, setBills, onEditBill, onCloneBill, customers, compan
               ⚡ Re-sync Bill Order
             </button>
           )}
+          <button style={{ ...S.btn('drive'), padding:'6px 12px', fontSize:10 }} onClick={handleRecheckDriveBills} disabled={organizingDrive} title="Scan Google Drive folders and auto-import any new bill PDFs">
+            {organizingDrive ? '⟳ Checking...' : '🔄 Recheck Drive Bills'}
+          </button>
           <button style={{ ...S.btn('drive'), padding:'6px 12px', fontSize:10 }} onClick={handleOrganizeDrive} disabled={organizingDrive}>
             {organizingDrive ? '⟳ Organizing...' : '📁 Sync Month Folders'}
           </button>

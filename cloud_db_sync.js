@@ -9,6 +9,7 @@
 
 const { Readable } = require('stream');
 const os = require('os');
+const { reconcileDrivePdfBills } = require('./drive_pdf_reconciler.js');
 
 const CLOUD_DB_FILENAME = 'sgc_cloud_db.json';
 
@@ -228,7 +229,7 @@ async function writeCloudDb(drive, folderId, payload, existingFileId = null) {
   return res.data;
 }
 
-async function syncCloudDatabase({ drive, folderId, store, onLocalUpdated }) {
+async function syncCloudDatabase({ drive, folderId, store, onLocalUpdated, reconcileDrivePdfs = true }) {
   const localState = {
     bills: store.get('sgc-bills', []) || [],
     deletedBillIds: store.get('sgc-deleted-bills', {}) || {},
@@ -247,7 +248,40 @@ async function syncCloudDatabase({ drive, folderId, store, onLocalUpdated }) {
     console.warn('[Cloud-DB-Sync] Could not read remote cloud DB (will initialize if needed):', readErr.message);
   }
 
-  const { merged, localChanged, remoteChanged } = mergeCloudStates(localState, remoteState);
+  let { merged, localChanged, remoteChanged } = mergeCloudStates(localState, remoteState);
+
+  // Google Drive Ground-Truth Reconciler:
+  // Automatically scan Drive month folders & root for any Bill_XXXX_*.pdf missing from DB
+  let importedBillNos = [];
+  let updatedLinks = [];
+  let reconcileErrors = [];
+  if (reconcileDrivePdfs) {
+    try {
+      const rec = await reconcileDrivePdfBills({
+        drive,
+        folderId,
+        bills: merged.bills,
+        deletedBillIds: merged.deletedBillIds,
+        customers: merged.customers,
+      });
+      importedBillNos = rec.importedBills.map(b => b.billNo);
+      updatedLinks = rec.updatedLinks;
+      reconcileErrors = rec.errors;
+      if (rec.changed) {
+        merged = {
+          ...merged,
+          updatedAt: new Date().toISOString(),
+          bills: rec.bills,
+          customers: rec.customers,
+        };
+        localChanged = true;
+        remoteChanged = true;
+      }
+    } catch (recErr) {
+      console.warn('[Drive-PDF-Reconcile] Error scanning Drive PDFs:', recErr.message);
+      reconcileErrors.push({ error: recErr.message });
+    }
+  }
 
   if (localChanged) {
     store.set('sgc-bills', merged.bills);
@@ -268,6 +302,10 @@ async function syncCloudDatabase({ drive, folderId, store, onLocalUpdated }) {
   return {
     success: true,
     totalBills: merged.bills.length,
+    importedCount: importedBillNos.length,
+    importedBillNos,
+    updatedLinks,
+    reconcileErrors,
     localChanged,
     remoteChanged,
     fileId: (fileMeta && fileMeta.id) || existingFileId,

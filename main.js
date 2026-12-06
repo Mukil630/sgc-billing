@@ -77,7 +77,7 @@ const { syncCloudDatabase } = require('./cloud_db_sync.js');
 let cloudSyncInFlight = false;
 let cloudSyncTimer = null;
 
-async function runCloudDbSync(reason = 'auto') {
+async function runCloudDbSync(reason = 'auto', opts = {}) {
   if (cloudSyncInFlight) return { success: true, skipped: true };
   const client = getDriveClient();
   if (!client || !client.oAuth2Client) {
@@ -92,10 +92,15 @@ async function runCloudDbSync(reason = 'auto') {
       return { success: false, error: tokErr.message };
     }
 
+    const reconcileDrivePdfs = opts.reconcileDrivePdfs !== undefined
+      ? Boolean(opts.reconcileDrivePdfs)
+      : !String(reason).startsWith('store-set:');
+
     const res = await syncCloudDatabase({
       drive: client.drive,
       folderId: MAIN_BILLS_FOLDER_ID,
       store,
+      reconcileDrivePdfs,
       onLocalUpdated: (merged) => {
         mirrorStoreToJarvis('sgc-bills', merged.bills);
         if (merged.customers && merged.customers.length > 0) mirrorStoreToJarvis('sgc-customers', merged.customers);
@@ -107,8 +112,8 @@ async function runCloudDbSync(reason = 'auto') {
         }
       },
     });
-    if (res.localChanged || res.remoteChanged) {
-      console.log(`[Cloud-DB-Sync:${reason}] Synced ${res.totalBills} bills (localChanged=${res.localChanged}, remoteChanged=${res.remoteChanged})`);
+    if (res.localChanged || res.remoteChanged || (res.importedCount && res.importedCount > 0)) {
+      console.log(`[Cloud-DB-Sync:${reason}] Synced ${res.totalBills} bills (importedFromDrivePDF=${res.importedCount || 0} [${(res.importedBillNos || []).join(',')}], localChanged=${res.localChanged}, remoteChanged=${res.remoteChanged})`);
     }
     return res;
   } catch (err) {
@@ -139,18 +144,34 @@ ipcMain.handle('store-set', async (_, key, value) => {
   if (key === 'sgc-bills' && Array.isArray(value)) {
     const prevBills = store.get('sgc-bills', []) || [];
     const nextIds = new Set(value.map(b => b && b.id).filter(Boolean));
+    const nextBillNos = new Set(value.map(b => b && b.billNo !== undefined && b.billNo !== null ? Number(b.billNo) : null).filter(n => n !== null));
     const deletedMap = { ...(store.get('sgc-deleted-bills', {}) || {}) };
     const nowIso = new Date().toISOString();
     let delChanged = false;
     for (const pb of prevBills) {
       if (pb && pb.id && !nextIds.has(pb.id)) {
         deletedMap[pb.id] = nowIso;
+        if (pb.billNo !== undefined && pb.billNo !== null && !nextBillNos.has(Number(pb.billNo))) {
+          deletedMap[`billno_${Number(pb.billNo)}`] = nowIso;
+        }
+        if (pb.driveFileId) {
+          deletedMap[`drive_${pb.driveFileId}`] = nowIso;
+        }
         delChanged = true;
       }
     }
-    for (const id of nextIds) {
-      if (deletedMap[id]) {
-        delete deletedMap[id];
+    for (const b of value) {
+      if (!b) continue;
+      if (b.id && deletedMap[b.id]) {
+        delete deletedMap[b.id];
+        delChanged = true;
+      }
+      if (b.billNo !== undefined && b.billNo !== null && deletedMap[`billno_${Number(b.billNo)}`]) {
+        delete deletedMap[`billno_${Number(b.billNo)}`];
+        delChanged = true;
+      }
+      if (b.driveFileId && deletedMap[`drive_${b.driveFileId}`]) {
+        delete deletedMap[`drive_${b.driveFileId}`];
         delChanged = true;
       }
     }
