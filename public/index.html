@@ -2317,6 +2317,13 @@ function NewBillForm({ customers, bills, countMap, onSave, onSaveCustomer, editB
   const [errMsg, setErrMsg]       = useState('');
   const [billNoEdit, setBillNoEdit] = useState(false);
 
+  // Auto-bump billNo whenever Google Drive sync loads newer bills in the background
+  useEffect(() => {
+    if (!editBill && !billNoEdit && nextNo > Number(form.billNo || 0)) {
+      setForm(f => ({ ...f, billNo: nextNo }));
+    }
+  }, [nextNo, editBill, billNoEdit]);
+
   // AI Handwritten Note & Challan Scanner States
   const [aiScanning, setAiScanning] = useState(false);
   const [scannedImage, setScannedImage] = useState(null); // { base64, mimeType, fileName }
