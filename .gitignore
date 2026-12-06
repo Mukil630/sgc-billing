@@ -14,3 +14,11 @@ find_unclosed_tags.py
 *service_account*.json
 *service_account*.json*
 *token*.json
+*sgc_local_creds*.json
+android-app/local.properties
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+*.apk
+*.keystore
+*.jks

@@ -262,9 +262,71 @@
 
 const { useState, useEffect, useRef, useMemo, useCallback } = React;
 
-// ── ELECTRON / MOBILE PWA HTTP BRIDGE ────────────────────────────────────────
+// ── ELECTRON / NATIVE ANDROID APK / MOBILE PWA BRIDGE ───────────────────────
 const isElectron = !!window.electronAPI;
-const isHttpApp = !isElectron && typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol);
+const isAndroidApk = !isElectron && typeof window !== 'undefined' && !!window.SgcAndroid;
+const isHttpApp = !isElectron && !isAndroidApk && typeof window !== 'undefined' && /^https?:$/i.test(window.location.protocol);
+
+const __sgcPending = {};
+let __sgcSeq = 1;
+const __sgcCloudListeners = [];
+const __sgcBillsListeners = [];
+
+window.__sgcBridgeResolve = (callId, result) => {
+  const fn = __sgcPending[callId];
+  if (fn) {
+    delete __sgcPending[callId];
+    fn(result);
+  }
+};
+window.__sgcEmitCloudState = (state) => {
+  if (!state) return;
+  if (Array.isArray(state.bills)) __sgcBillsListeners.forEach(cb => { try { cb(state.bills); } catch (_) {} });
+  __sgcCloudListeners.forEach(cb => { try { cb(state); } catch (_) {} });
+};
+
+function androidCall(method, payload = {}) {
+  return new Promise((resolve) => {
+    const id = 'c_' + (__sgcSeq++) + '_' + Date.now();
+    __sgcPending[id] = resolve;
+    try {
+      window.SgcAndroid.call(id, method, JSON.stringify(payload || {}));
+    } catch (e) {
+      delete __sgcPending[id];
+      resolve({ success: false, error: e.message });
+    }
+  });
+}
+
+const androidApi = isAndroidApk ? {
+  storeGet: async (k) => { const r = await androidCall('storeGet', { key: k }); return r && r.value !== undefined ? r.value : null; },
+  storeSet: async (k, v) => await androidCall('storeSet', { key: k, value: v }),
+  saveAndUploadBill: async (payload) => await androidCall('saveAndUploadBill', payload),
+  deleteBillFromDrive: async (payload) => await androidCall('deleteBillFromDrive', payload),
+  syncAllBills: async () => ({ success: true, summary: { total: 0, synced: 0, updated: 0, failed: 0, results: [] } }),
+  gmailAuthStart: async () => ({ success: false, error: 'Gmail scan available on desktop' }),
+  gmailAuthExchange: async () => ({ success: false, error: 'Gmail scan available on desktop' }),
+  gmailAuthStatus: async () => ({ connected: false }),
+  gmailAuthDisconnect: async () => ({ success: true }),
+  gmailScan: async () => ({ success: false, error: 'Gmail scan available on desktop' }),
+  saveLocalPdf: async (payload) => await androidCall('saveLocalPdf', payload),
+  generateMonthEndAuditorPdf: async () => ({ success: true, message: 'Use Print to save PDF on Android' }),
+  organizeDriveBills: async () => await androidCall('organizeDriveBills', {}),
+  ensureMonthFolder: async () => await androidCall('ensureMonthFolder', {}),
+  exportFile: async (payload) => await androidCall('exportFile', payload),
+  importFile: async () => ({ success: false, canceled: true }),
+  openImageDialog: async () => await androidCall('openImageDialog', {}),
+  scanHandwrittenBill: async (payload) => await androidCall('scanHandwrittenBill', payload),
+  googleAuthStart: async () => ({ success: true }),
+  googleAuthExchange: async () => ({ success: true }),
+  googleAuthStatus: async () => await androidCall('googleAuthStatus', {}),
+  googleAuthDisconnect: async () => ({ success: true }),
+  syncCloudDb: async () => await androidCall('syncCloudDb', {}),
+  onBillsUpdated: (cb) => { if (typeof cb === 'function') __sgcBillsListeners.push(cb); },
+  onCloudStateUpdated: (cb) => { if (typeof cb === 'function') __sgcCloudListeners.push(cb); },
+  openExternal: async (url) => await androidCall('openExternal', { url }),
+  printBill: async (html) => await androidCall('printBill', { html }),
+} : null;
 
 async function apiFetch(url, opts = {}) {
   const res = await fetch(url, {
@@ -275,7 +337,7 @@ async function apiFetch(url, opts = {}) {
   return await res.json();
 }
 
-const api = window.electronAPI || {
+const api = window.electronAPI || androidApi || {
   storeGet: async (k) => {
     if (isHttpApp) {
       try {
@@ -4622,6 +4684,18 @@ function App() {
       });
     }
   }, [loadAppData]);
+
+  useEffect(() => {
+    window.__sgcHandleAndroidBack = () => {
+      if (mobileNavOpen) { setMobileNavOpen(false); return true; }
+      if (ledgerCustomer) { setLedger(null); return true; }
+      if (showMonthEnd) { setShowMonthEnd(false); return true; }
+      if (showSequenceModal) { setShowSequenceModal(false); return true; }
+      if (tab !== 'dashboard') { setTab('dashboard'); return true; }
+      return false;
+    };
+    return () => { delete window.__sgcHandleAndroidBack; };
+  }, [mobileNavOpen, ledgerCustomer, showMonthEnd, showSequenceModal, tab]);
 
   const handleInstallPwa = async () => {
     try {

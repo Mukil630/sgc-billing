@@ -591,6 +591,15 @@ app.post('/api/scan-handwritten-bill', requireAuth, async (req, res) => {
   }
 });
 
+// Direct APK download over local WiFi (for instant phone install — APK is gitignored)
+app.get('/SGC-Billing.apk', (req, res) => {
+  const apkPath = path.join(__dirname, 'SGC-Billing.apk');
+  if (!fs.existsSync(apkPath)) return res.status(404).send('APK not built yet');
+  res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+  res.setHeader('Content-Disposition', 'attachment; filename="SGC-Billing.apk"');
+  res.sendFile(apkPath);
+});
+
 // ── PWA MANIFEST, SERVICE WORKER & STATIC ASSETS ──────────────────────────────
 app.get('/manifest.webmanifest', (req, res) => {
   res.type('application/manifest+json');
