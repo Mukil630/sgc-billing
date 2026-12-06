@@ -668,42 +668,177 @@ public class DriveSyncEngine {
         return out;
     }
 
-    // ── AI CHALLAN SCANNER (Direct Gemini Vision API) ─────────────────────────
+    // ── AI CHALLAN SCANNER (Direct Gemini Vision API — Exact PC Fallback Chain) ──
+    private static final String[] GEMINI_MODELS = new String[]{
+            "gemini-3.1-flash-lite",
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
+            "gemini-3-flash-preview",
+            "gemini-3.1-flash-lite-preview",
+            "gemini-3.6-flash",
+            "gemini-3.8-flash",
+            "gemini-2.5-flash"
+    };
+
     public JSONObject scanHandwrittenBill(JSONObject payload) {
         JSONObject out = new JSONObject();
         try {
             if (geminiApiKey == null || geminiApiKey.isEmpty()) {
                 out.put("success", false);
-                out.put("error", "Gemini API key not configured");
+                out.put("error", "Gemini API key not configured in APK");
                 return out;
             }
-            String base64 = payload.optString("base64", "");
+            String b64 = payload.optString("base64Data", payload.optString("base64", ""));
             String mimeType = payload.optString("mimeType", "image/jpeg");
-            String prompt = "Extract this Sri Ganapathi Colours yarn dyeing delivery challan or handwritten note into strict JSON ONLY (no markdown): "
-                    + "{\"customer\":\"\",\"date\":\"YYYY-MM-DD\",\"items\":[{\"delNo\":\"\",\"poNo\":\"\",\"variety\":\"\",\"count\":\"\",\"kattu\":\"\",\"kazhi\":\"\",\"rate\":\"\"}]}. "
-                    + "Keep empty string for missing fields.";
-
-            JSONObject partText = new JSONObject().put("text", prompt);
-            JSONObject inlineData = new JSONObject().put("mime_type", mimeType).put("data", base64);
-            JSONObject partImg = new JSONObject().put("inline_data", inlineData);
-            JSONArray parts = new JSONArray().put(partText).put(partImg);
-            JSONObject content = new JSONObject().put("parts", parts);
-            JSONObject body = new JSONObject().put("contents", new JSONArray().put(content));
-
-            String url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + urlEnc(geminiApiKey);
-            HttpResult res = httpRequest("POST", url, null, "application/json", body.toString().getBytes(StandardCharsets.UTF_8));
-            if (res.code < 200 || res.code >= 300) {
+            if (b64.contains(";base64,")) {
+                String[] parts = b64.split(";base64,", 2);
+                if (parts[0].contains("image/")) mimeType = parts[0].replace("data:", "");
+                b64 = parts[1];
+            }
+            if (b64.isEmpty()) {
                 out.put("success", false);
-                out.put("error", "Gemini API error (" + res.code + ")");
+                out.put("error", "No image data received for scanning.");
                 return out;
             }
-            JSONObject gJson = new JSONObject(res.body);
-            String txt = gJson.getJSONArray("candidates").getJSONObject(0)
-                    .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text");
-            txt = txt.replaceAll("(?s)```json\\s*", "").replaceAll("(?s)```", "").trim();
-            JSONObject parsed = new JSONObject(txt);
+
+            String companyName = payload.optString("companyName", "Sri Ganapathi Colours");
+            JSONArray knownCustomers = payload.optJSONArray("knownCustomers");
+            StringBuilder custNames = new StringBuilder();
+            if (knownCustomers != null) {
+                for (int i = 0; i < knownCustomers.length(); i++) {
+                    JSONObject c = knownCustomers.optJSONObject(i);
+                    String nm = c != null ? c.optString("name", "").trim() : knownCustomers.optString(i, "").trim();
+                    if (!nm.isEmpty()) {
+                        if (custNames.length() > 0) custNames.append(", ");
+                        custNames.append(nm);
+                    }
+                }
+            }
+            String knownStr = custNames.length() > 0
+                    ? custNames.toString()
+                    : "Rameshwari Fabrics, Nandhi Fabrics, SRI ASHWINI INTERNATIONAL, Metro Fabrics, Ponni Fab, Marvel Fabrics";
+
+            String prompt = "You are an expert OCR, handwriting transcription, and auditing assistant for " + companyName
+                    + " (Yarn Dyeing Unit, Karur, Tamil Nadu).\n"
+                    + "Inspect this photo of a handwritten notebook page, diary entry, or mill delivery challan slip and extract billing information into strict JSON.\n\n"
+                    + "Known Regular Customers (match party name closely): " + knownStr + "\n"
+                    + "Common Yarn Counts: 10s, 2/20s, 2/10s, 6s, 2/17s, 20s, 30s, 2/40s, 2/30s, 40s\n"
+                    + "Columns: delNo (Delivery Challan No), poNo (PO No), variety (Shade/Colour), count (Yarn count), kattu (bundles), kazhi (loose skeins, '0' if blank), rate (unit rate), amount (line amount or '').\n"
+                    + "Date format: YYYY-MM-DD (if 2-digit year like 26, use 2026; if absent, '').\n"
+                    + "Return ONLY a single valid JSON object with NO markdown fences:\n"
+                    + "{\"customer\":\"\",\"partyGst\":\"\",\"date\":\"\",\"billNo\":null,"
+                    + "\"items\":[{\"delNo\":\"\",\"poNo\":\"\",\"variety\":\"\",\"count\":\"\",\"kattu\":\"\",\"kazhi\":\"\",\"rate\":\"\",\"amount\":\"\"}],"
+                    + "\"rawNotes\":\"Brief 1-line note\"}";
+
+            JSONObject inlineData = new JSONObject().put("mime_type", mimeType).put("data", b64);
+            JSONObject partImg = new JSONObject().put("inline_data", inlineData);
+            JSONObject partText = new JSONObject().put("text", prompt);
+            JSONArray parts = new JSONArray().put(partImg).put(partText);
+            JSONObject content = new JSONObject().put("parts", parts);
+            JSONObject genCfg = new JSONObject()
+                    .put("responseMimeType", "application/json")
+                    .put("temperature", 0.1);
+            JSONObject body = new JSONObject()
+                    .put("contents", new JSONArray().put(content))
+                    .put("generationConfig", genCfg);
+            byte[] bodyBytes = body.toString().getBytes(StandardCharsets.UTF_8);
+
+            String lastErr = "All Gemini Vision models failed";
+            for (String model : GEMINI_MODELS) {
+                try {
+                    String url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + urlEnc(geminiApiKey);
+                    HttpResult res = httpRequest("POST", url, null, "application/json", bodyBytes);
+                    if (res.code < 200 || res.code >= 300) {
+                        lastErr = "HTTP " + res.code + " from " + model;
+                        Log.w(TAG, "[AI-Scanner] " + lastErr + ": " + (res.body != null ? res.body.substring(0, Math.min(180, res.body.length())) : ""));
+                        if (res.code == 503 || res.code == 429) {
+                            try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
+                        }
+                        continue;
+                    }
+                    JSONObject gJson = new JSONObject(res.body);
+                    String txt = gJson.getJSONArray("candidates").getJSONObject(0)
+                            .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text");
+                    txt = txt.replaceAll("(?s)```json\\s*", "").replaceAll("(?s)```", "").trim();
+                    int braceStart = txt.indexOf('{');
+                    int braceEnd = txt.lastIndexOf('}');
+                    if (braceStart >= 0 && braceEnd > braceStart) {
+                        txt = txt.substring(braceStart, braceEnd + 1);
+                    }
+                    JSONObject parsed = new JSONObject(txt);
+
+                    // Match customer against known customers
+                    String rawCust = parsed.optString("customer", "").trim();
+                    if (!rawCust.isEmpty() && knownCustomers != null) {
+                        String q = rawCust.toLowerCase(Locale.US);
+                        for (int i = 0; i < knownCustomers.length(); i++) {
+                            JSONObject kc = knownCustomers.optJSONObject(i);
+                            if (kc == null) continue;
+                            String kn = kc.optString("name", "").trim();
+                            String kl = kn.toLowerCase(Locale.US);
+                            if (!kl.isEmpty() && (kl.equals(q) || kl.contains(q) || q.contains(kl))) {
+                                parsed.put("customer", kn);
+                                if (parsed.optString("partyGst", "").isEmpty() && !kc.optString("gst", "").isEmpty()) {
+                                    parsed.put("partyGst", kc.optString("gst"));
+                                }
+                                break;
+                            }
+                        }
+                    }
+
+                    out.put("success", true);
+                    out.put("modelUsed", model);
+                    out.put("billData", parsed);
+                    return out;
+                } catch (Exception me) {
+                    lastErr = me.getMessage() != null ? me.getMessage() : ("Error on " + model);
+                    Log.w(TAG, "[AI-Scanner] " + model + " failed: " + lastErr);
+                }
+            }
+
+            out.put("success", false);
+            out.put("error", lastErr);
+        } catch (Exception e) {
+            try { out.put("success", false); out.put("error", e.getMessage()); } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    // ── UPLOAD AUDITOR BOOK PDF TO DRIVE ──────────────────────────────────────
+    public JSONObject uploadAuditorBookPdf(String monthKey, String fileName, byte[] pdfBytes) {
+        JSONObject out = new JSONObject();
+        try {
+            String token = getAccessToken();
+            String monthFolderName = getMonthFolderName(monthKey + "-01");
+            String primaryUrl = null;
+            for (String parentId : VAULT_FOLDERS) {
+                try {
+                    String targetFolderId = getOrCreateMonthFolder(token, parentId, monthFolderName);
+                    String existingId = findFileInFolder(token, targetFolderId, fileName, "application/pdf");
+                    JSONObject meta = new JSONObject();
+                    meta.put("name", fileName);
+                    JSONObject fileRes;
+                    if (existingId != null) {
+                        fileRes = multipartUpload(token, "PATCH",
+                                "https://www.googleapis.com/upload/drive/v3/files/" + existingId + "?uploadType=multipart&fields=id,webViewLink",
+                                meta, "application/pdf", pdfBytes);
+                    } else {
+                        meta.put("parents", new JSONArray().put(targetFolderId));
+                        meta.put("mimeType", "application/pdf");
+                        fileRes = multipartUpload(token, "POST",
+                                "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink",
+                                meta, "application/pdf", pdfBytes);
+                    }
+                    if (MAIN_BILLS_FOLDER_ID.equals(parentId) || primaryUrl == null) {
+                        String fid = fileRes.getString("id");
+                        primaryUrl = fileRes.optString("webViewLink", "https://drive.google.com/file/d/" + fid + "/view?usp=drivesdk");
+                    }
+                } catch (Exception ve) {
+                    Log.w(TAG, "Auditor PDF upload failed for vault " + parentId + ": " + ve.getMessage());
+                }
+            }
             out.put("success", true);
-            out.put("data", parsed);
+            if (primaryUrl != null) out.put("driveUrl", primaryUrl);
         } catch (Exception e) {
             try { out.put("success", false); out.put("error", e.getMessage()); } catch (Exception ignored) {}
         }

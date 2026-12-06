@@ -583,8 +583,8 @@ app.post('/api/organize-drive-bills', requireAuth, async (req, res) => {
 
 app.post('/api/scan-handwritten-bill', requireAuth, async (req, res) => {
   try {
-    const { scanHandwrittenBill } = require('./ai_challan_scanner.js');
-    const result = await scanHandwrittenBill(req.body || {});
+    const { scanHandwrittenBillImage } = require('./ai_challan_scanner.js');
+    const result = await scanHandwrittenBillImage(req.body || {});
     res.json(result);
   } catch (err) {
     res.json({ success: false, error: err.message });

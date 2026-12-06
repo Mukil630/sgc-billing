@@ -3,6 +3,8 @@ package com.sgc.billing;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -10,6 +12,7 @@ import android.os.Looper;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
+import android.provider.MediaStore;
 import android.util.Base64;
 import android.util.Log;
 import android.webkit.JavascriptInterface;
@@ -28,7 +31,6 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.FileProvider;
 import androidx.webkit.WebViewAssetLoader;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -50,16 +52,56 @@ public class MainActivity extends AppCompatActivity {
     private WebView printWebViewRef = null;
 
     private String pendingImageCallId = null;
+    private Uri pendingCameraPhotoUri = null;
+    private String pendingImportCallId = null;
     private ValueCallback<Uri[]> fileChooserCallback = null;
 
     private final ActivityResultLauncher<Intent> imagePickerLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
                 String callId = pendingImageCallId;
+                Uri camUri = pendingCameraPhotoUri;
                 pendingImageCallId = null;
+                pendingCameraPhotoUri = null;
+                if (callId == null) return;
+
+                if (result.getResultCode() != RESULT_OK) {
+                    resolveJs(callId, "{\"canceled\":true}");
+                    return;
+                }
+                Uri uri = (result.getData() != null && result.getData().getData() != null)
+                        ? result.getData().getData()
+                        : camUri;
+                if (uri == null) {
+                    resolveJs(callId, "{\"canceled\":true}");
+                    return;
+                }
+                executor.execute(() -> {
+                    try {
+                        byte[] jpegBytes = loadAndCompressImage(uri);
+                        String b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP);
+                        JSONObject resp = new JSONObject();
+                        resp.put("canceled", false);
+                        resp.put("base64Data", b64);
+                        resp.put("base64", b64);
+                        resp.put("mimeType", "image/jpeg");
+                        resp.put("fileName", "challan_scan.jpg");
+                        resp.put("dataUrl", "data:image/jpeg;base64," + b64);
+                        resolveJs(callId, resp.toString());
+                    } catch (Exception e) {
+                        Log.e(TAG, "Image load failed", e);
+                        resolveJs(callId, "{\"canceled\":true,\"error\":" + JSONObject.quote(e.getMessage()) + "}");
+                    }
+                });
+            });
+
+    private final ActivityResultLauncher<Intent> jsonImportLauncher =
+            registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                String callId = pendingImportCallId;
+                pendingImportCallId = null;
                 if (callId == null) return;
 
                 if (result.getResultCode() != RESULT_OK || result.getData() == null || result.getData().getData() == null) {
-                    resolveJs(callId, "{\"canceled\":true}");
+                    resolveJs(callId, "{\"success\":false,\"canceled\":true}");
                     return;
                 }
                 Uri uri = result.getData().getData();
@@ -69,18 +111,15 @@ public class MainActivity extends AppCompatActivity {
                         byte[] buf = new byte[8192];
                         int n;
                         while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
-                        String mime = getContentResolver().getType(uri);
-                        if (mime == null || mime.isEmpty()) mime = "image/jpeg";
-                        String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                        String text = baos.toString("UTF-8");
+                        JSONObject parsed = new JSONObject(text);
                         JSONObject resp = new JSONObject();
-                        resp.put("canceled", false);
-                        resp.put("base64", b64);
-                        resp.put("mimeType", mime);
-                        resp.put("fileName", "challan.jpg");
-                        resp.put("dataUrl", "data:" + mime + ";base64," + b64);
+                        resp.put("success", true);
+                        resp.put("data", parsed);
+                        resp.put("fileName", "backup.json");
                         resolveJs(callId, resp.toString());
                     } catch (Exception e) {
-                        resolveJs(callId, "{\"canceled\":true,\"error\":" + JSONObject.quote(e.getMessage()) + "}");
+                        resolveJs(callId, "{\"success\":false,\"error\":" + JSONObject.quote(e.getMessage()) + "}");
                     }
                 });
             });
@@ -95,6 +134,45 @@ public class MainActivity extends AppCompatActivity {
                 fileChooserCallback.onReceiveValue(uris);
                 fileChooserCallback = null;
             });
+
+    private byte[] loadAndCompressImage(Uri uri) throws Exception {
+        byte[] rawBytes;
+        try (InputStream is = getContentResolver().openInputStream(uri)) {
+            if (is == null) throw new RuntimeException("Cannot open selected image");
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+            rawBytes = baos.toByteArray();
+        }
+        // Decode bounds first to prevent OOM on 50MP/200MP Xiaomi camera photos
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, opts);
+
+        int maxDim = 1600;
+        int sample = 1;
+        while ((opts.outWidth / sample) > maxDim * 2 || (opts.outHeight / sample) > maxDim * 2) {
+            sample *= 2;
+        }
+        BitmapFactory.Options decOpts = new BitmapFactory.Options();
+        decOpts.inSampleSize = sample;
+        Bitmap bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, decOpts);
+        if (bmp == null) return rawBytes;
+
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        if (w > maxDim || h > maxDim) {
+            float scale = Math.min((float) maxDim / w, (float) maxDim / h);
+            Bitmap scaled = Bitmap.createScaledBitmap(bmp, Math.round(w * scale), Math.round(h * scale), true);
+            if (scaled != bmp) bmp.recycle();
+            bmp = scaled;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        bmp.compress(Bitmap.CompressFormat.JPEG, 86, out);
+        bmp.recycle();
+        return out.toByteArray();
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -130,8 +208,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                String host = uri.getHost();
-                if ("appassets.androidplatform.net".equals(host)) {
+                if ("appassets.androidplatform.net".equals(uri.getHost())) {
                     return false;
                 }
                 openExternalUri(uri.toString());
@@ -157,7 +234,6 @@ public class MainActivity extends AppCompatActivity {
         webView.addJavascriptInterface(new SgcAndroidBridge(), "SgcAndroid");
         webView.loadUrl("https://appassets.androidplatform.net/assets/index.html");
 
-        // Periodic background sync every 3 minutes while app is open
         mainHandler.postDelayed(periodicSyncRunnable, 180_000L);
     }
 
@@ -269,20 +345,20 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private void shareExportedFile(String fileName, String content, String mimeType) {
+    private void shareBytesFile(String fileName, byte[] bytes, String mimeType) {
         try {
             File outFile = new File(getCacheDir(), fileName);
             try (FileOutputStream fos = new FileOutputStream(outFile)) {
-                fos.write(content.getBytes(StandardCharsets.UTF_8));
+                fos.write(bytes);
             }
             Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", outFile);
             Intent share = new Intent(Intent.ACTION_SEND);
             share.setType(mimeType);
             share.putExtra(Intent.EXTRA_STREAM, uri);
             share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            mainHandler.post(() -> startActivity(Intent.createChooser(share, "Share " + fileName)));
+            mainHandler.post(() -> startActivity(Intent.createChooser(share, "Share / Save " + fileName)));
         } catch (Exception e) {
-            Log.e(TAG, "shareExportedFile error", e);
+            Log.e(TAG, "shareBytesFile error", e);
         }
     }
 
@@ -343,6 +419,22 @@ public class MainActivity extends AppCompatActivity {
                             resolveJs(callId, upRes.toString());
                             break;
                         }
+                        case "generateMonthEndAuditorPdf": {
+                            String monthKey = payload.optString("monthKey", "");
+                            String fileName = payload.optString("fileName", "SGC_Auditor_Book_" + monthKey + ".pdf");
+                            String html = payload.optString("htmlContent", "");
+                            int totalBills = payload.optInt("totalBills", 0);
+                            byte[] pdfBytes = PdfGenerator.htmlToA4PdfBytes(MainActivity.this, html);
+                            JSONObject upRes = syncEngine.uploadAuditorBookPdf(monthKey, fileName, pdfBytes);
+                            shareBytesFile(fileName, pdfBytes, "application/pdf");
+                            JSONObject resp = new JSONObject();
+                            resp.put("success", true);
+                            resp.put("totalBills", totalBills);
+                            resp.put("fileName", fileName);
+                            if (upRes.has("driveUrl")) resp.put("driveUrl", upRes.getString("driveUrl"));
+                            resolveJs(callId, resp.toString());
+                            break;
+                        }
                         case "deleteBillFromDrive": {
                             JSONObject billData = payload.optJSONObject("billData");
                             resolveJs(callId, syncEngine.deleteBillFromDrive(billData).toString());
@@ -362,12 +454,21 @@ public class MainActivity extends AppCompatActivity {
                             resolveJs(callId, "true");
                             break;
                         }
-                        case "printBill":
-                        case "saveLocalPdf": {
+                        case "printBill": {
                             String html = payload.optString("htmlContent", payload.optString("html", ""));
                             JSONObject bd = payload.optJSONObject("billData");
                             String jobName = "SGC_Bill_" + (bd != null ? bd.optString("billNo", "Invoice") : "Invoice");
                             launchAndroidPrint(html, jobName);
+                            resolveJs(callId, "{\"success\":true}");
+                            break;
+                        }
+                        case "saveLocalPdf": {
+                            String html = payload.optString("htmlContent", payload.optString("html", ""));
+                            JSONObject bd = payload.optJSONObject("billData");
+                            String bno = bd != null ? bd.optString("billNo", "Invoice") : "Invoice";
+                            String cust = bd != null ? bd.optString("customer", "Bill").replaceAll("[^a-zA-Z0-9_-]", "_") : "Bill";
+                            byte[] pdfBytes = PdfGenerator.htmlToA4PdfBytes(MainActivity.this, html);
+                            shareBytesFile("Bill_" + bno + "_" + cust + ".pdf", pdfBytes, "application/pdf");
                             resolveJs(callId, "{\"success\":true}");
                             break;
                         }
@@ -376,16 +477,43 @@ public class MainActivity extends AppCompatActivity {
                             String content = payload.optString("content", "");
                             String ext = payload.optString("extension", "csv");
                             String mime = "json".equalsIgnoreCase(ext) ? "application/json" : "text/csv";
-                            shareExportedFile(defaultName, content, mime);
+                            shareBytesFile(defaultName, content.getBytes(StandardCharsets.UTF_8), mime);
                             resolveJs(callId, "{\"success\":true}");
+                            break;
+                        }
+                        case "importFile": {
+                            pendingImportCallId = callId;
+                            mainHandler.post(() -> {
+                                Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                                pick.setType("*/*");
+                                pick.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "text/plain"});
+                                jsonImportLauncher.launch(Intent.createChooser(pick, "Select SGC Backup JSON"));
+                            });
                             break;
                         }
                         case "openImageDialog": {
                             pendingImageCallId = callId;
                             mainHandler.post(() -> {
-                                Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
-                                pick.setType("image/*");
-                                imagePickerLauncher.launch(Intent.createChooser(pick, "Select Challan / Note Photo"));
+                                try {
+                                    // Prepare Camera capture target
+                                    File camFile = new File(getCacheDir(), "sgc_scan_" + System.currentTimeMillis() + ".jpg");
+                                    Uri camUri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".fileprovider", camFile);
+                                    pendingCameraPhotoUri = camUri;
+
+                                    Intent galleryIntent = new Intent(Intent.ACTION_GET_CONTENT);
+                                    galleryIntent.setType("image/*");
+
+                                    Intent cameraIntent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                                    cameraIntent.putExtra(MediaStore.EXTRA_OUTPUT, camUri);
+                                    cameraIntent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+                                    Intent chooser = Intent.createChooser(galleryIntent, "Scan Challan — Camera or Gallery");
+                                    chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{cameraIntent});
+                                    imagePickerLauncher.launch(chooser);
+                                } catch (Exception e) {
+                                    pendingImageCallId = null;
+                                    resolveJs(callId, "{\"canceled\":true,\"error\":" + JSONObject.quote(e.getMessage()) + "}");
+                                }
                             });
                             break;
                         }

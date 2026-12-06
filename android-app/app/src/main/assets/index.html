@@ -303,18 +303,58 @@ const androidApi = isAndroidApk ? {
   storeSet: async (k, v) => await androidCall('storeSet', { key: k, value: v }),
   saveAndUploadBill: async (payload) => await androidCall('saveAndUploadBill', payload),
   deleteBillFromDrive: async (payload) => await androidCall('deleteBillFromDrive', payload),
-  syncAllBills: async () => ({ success: true, summary: { total: 0, synced: 0, updated: 0, failed: 0, results: [] } }),
+  syncAllBills: async ({ billPayloads }) => {
+    const results = [];
+    let synced = 0, failed = 0;
+    for (const p of (billPayloads || [])) {
+      try {
+        const r = await androidCall('saveAndUploadBill', p);
+        if (r && r.success) {
+          synced++;
+          results.push({ billNo: p.billData?.billNo, success: true, driveUrl: r.driveUrl, fileId: r.fileId, vaultFiles: r.vaultFiles });
+        } else {
+          failed++;
+          results.push({ billNo: p.billData?.billNo, success: false, error: r?.error });
+        }
+      } catch (e) {
+        failed++;
+        results.push({ billNo: p.billData?.billNo, success: false, error: e.message });
+      }
+    }
+    return { success: true, summary: { total: (billPayloads || []).length, synced, updated: synced, failed, results } };
+  },
   gmailAuthStart: async () => ({ success: false, error: 'Gmail scan available on desktop' }),
   gmailAuthExchange: async () => ({ success: false, error: 'Gmail scan available on desktop' }),
   gmailAuthStatus: async () => ({ connected: false }),
   gmailAuthDisconnect: async () => ({ success: true }),
   gmailScan: async () => ({ success: false, error: 'Gmail scan available on desktop' }),
   saveLocalPdf: async (payload) => await androidCall('saveLocalPdf', payload),
-  generateMonthEndAuditorPdf: async () => ({ success: true, message: 'Use Print to save PDF on Android' }),
+  generateMonthEndAuditorPdf: async ({ monthKey, action }) => {
+    const allBills = (await androidApi.storeGet('sgc-bills')) || [];
+    const comp = (await androidApi.storeGet('sgc-company-profile')) || DEFAULT_COMPANY;
+    const mBills = allBills
+      .filter(b => b && b.date && String(b.date).startsWith(monthKey))
+      .sort((a, b) => (Number(a.billNo) || 0) - (Number(b.billNo) || 0));
+    if (mBills.length === 0) return { success: false, error: `No bills found for ${monthKey}` };
+    const totalSub = mBills.reduce((s, b) => s + Number(b.subtotal || 0), 0);
+    const totalCgst = mBills.reduce((s, b) => s + Number(b.cgst || 0), 0);
+    const totalSgst = mBills.reduce((s, b) => s + Number(b.sgst || 0), 0);
+    const totalNet = mBills.reduce((s, b) => s + Number(b.netAmount || 0), 0);
+    const rows = mBills.map((b, i) => `<tr><td style="border:1px solid #cbd5e1;padding:6px;text-align:center">${i+1}</td><td style="border:1px solid #cbd5e1;padding:6px;font-weight:700">#${b.billNo}</td><td style="border:1px solid #cbd5e1;padding:6px">${fmtDate(b.date)}</td><td style="border:1px solid #cbd5e1;padding:6px">${b.customer||''}</td><td style="border:1px solid #cbd5e1;padding:6px;font-size:10px">${b.partyGst||'-'}</td><td style="border:1px solid #cbd5e1;padding:6px;text-align:right">₹${fmt(b.subtotal)}</td><td style="border:1px solid #cbd5e1;padding:6px;text-align:right">₹${fmt(Number(b.cgst||0)+Number(b.sgst||0))}</td><td style="border:1px solid #cbd5e1;padding:6px;text-align:right;font-weight:700">₹${fmt(b.netAmount)}</td></tr>`).join('');
+    const coverHtml = `<div style="font-family:Inter,Arial,sans-serif;padding:18px;page-break-after:always"><h1 style="color:#101D3A;margin:0 0 4px">${comp.name || 'SRI GANAPATHI COLOURS'}</h1><div style="color:#475569;font-size:12px;margin-bottom:14px">Monthly GST Auditor Book — <b>${monthKey}</b> (${mBills.length} Invoices) | GSTIN: ${comp.gstin || '33HKSPS1735K1ZH'}</div><table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr style="background:#101D3A;color:#fff"><th style="padding:7px;border:1px solid #334155">#</th><th style="padding:7px;border:1px solid #334155">Bill No</th><th style="padding:7px;border:1px solid #334155">Date</th><th style="padding:7px;border:1px solid #334155">Party</th><th style="padding:7px;border:1px solid #334155">Party GST</th><th style="padding:7px;border:1px solid #334155">Taxable</th><th style="padding:7px;border:1px solid #334155">GST 5%</th><th style="padding:7px;border:1px solid #334155">Net Total</th></tr></thead><tbody>${rows}</tbody><tfoot><tr style="background:#eff6ff;font-weight:800"><td colspan="5" style="padding:8px;border:1px solid #cbd5e1;text-align:right">GRAND TOTAL (${mBills.length} Bills)</td><td style="padding:8px;border:1px solid #cbd5e1;text-align:right">₹${fmt(totalSub)}</td><td style="padding:8px;border:1px solid #cbd5e1;text-align:right">₹${fmt(totalCgst+totalSgst)}</td><td style="padding:8px;border:1px solid #cbd5e1;text-align:right">₹${fmt(totalNet)}</td></tr></tfoot></table></div>`;
+    const pagesHtml = mBills.map(b => {
+      const h = generateBillHTML(b, comp);
+      const m = h.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+      return `<div style="page-break-after:always">${m ? m[1] : h}</div>`;
+    }).join('');
+    const fullHtml = `<!DOCTYPE html><html><head><meta charset="UTF-8"/><style>*{box-sizing:border-box}body{margin:0;background:#fff;color:#000;font-family:'Times New Roman',serif}.bill-wrap{width:750px;margin:8px auto;border:2px solid #1a3a6b}</style></head><body>${coverHtml}${pagesHtml}</body></html>`;
+    const fileName = `SGC_Auditor_Book_${monthKey}.pdf`;
+    return await androidCall('generateMonthEndAuditorPdf', { monthKey, fileName, totalBills: mBills.length, htmlContent: fullHtml, action });
+  },
   organizeDriveBills: async () => await androidCall('organizeDriveBills', {}),
   ensureMonthFolder: async () => await androidCall('ensureMonthFolder', {}),
   exportFile: async (payload) => await androidCall('exportFile', payload),
-  importFile: async () => ({ success: false, canceled: true }),
+  importFile: async () => await androidCall('importFile', {}),
   openImageDialog: async () => await androidCall('openImageDialog', {}),
   scanHandwrittenBill: async (payload) => await androidCall('scanHandwrittenBill', payload),
   googleAuthStart: async () => ({ success: true }),
@@ -441,7 +481,7 @@ const api = window.electronAPI || androidApi || {
         reader.onload = () => {
           const dataUrl = String(reader.result || '');
           const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-          resolve({ canceled: false, base64, mimeType: file.type || 'image/jpeg', fileName: file.name, dataUrl });
+          resolve({ canceled: false, base64Data: base64, base64, mimeType: file.type || 'image/jpeg', fileName: file.name, dataUrl });
         };
         reader.onerror = () => resolve({ canceled: true, error: 'Failed reading image' });
         reader.readAsDataURL(file);
