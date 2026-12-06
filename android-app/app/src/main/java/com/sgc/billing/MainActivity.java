@@ -367,8 +367,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void triggerBackgroundSync() {
+        triggerBackgroundSync(true);
+    }
+
+    private void triggerBackgroundSync(boolean reconcileDrivePdfs) {
         executor.execute(() -> {
-            JSONObject res = syncEngine.syncCloudDb();
+            JSONObject res = syncEngine.syncCloudDb(reconcileDrivePdfs);
             if (res.optBoolean("success", false) && res.optBoolean("localChanged", false)) {
                 JSONObject merged = res.optJSONObject("mergedState");
                 if (merged != null) emitCloudStateToJs(merged);
@@ -378,7 +382,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void scheduleDebouncedSync() {
         if (pendingSyncRunnable != null) mainHandler.removeCallbacks(pendingSyncRunnable);
-        pendingSyncRunnable = this::triggerBackgroundSync;
+        pendingSyncRunnable = () -> triggerBackgroundSync(false);
         mainHandler.postDelayed(pendingSyncRunnable, 1500L);
     }
 

@@ -223,8 +223,12 @@ public class DriveSyncEngine {
         }
     }
 
-    // ── 2-WAY CLOUD DB SYNC (sgc_cloud_db.json) ───────────────────────────────
+    // ── 2-WAY CLOUD DB SYNC + DRIVE PDF AUTO-RECONCILER ───────────────────────
     public JSONObject syncCloudDb() {
+        return syncCloudDb(true);
+    }
+
+    public JSONObject syncCloudDb(boolean reconcileDrivePdfs) {
         JSONObject out = new JSONObject();
         try {
             String token = getAccessToken();
@@ -244,6 +248,21 @@ public class DriveSyncEngine {
 
             // 2. Merge local + remote (identical semantics to cloud_db_sync.js)
             MergeResult merged = mergeStates(localState, remoteState);
+
+            // 2b. Google Drive PDF Auto-Reconciler (scans Drive month folders for any missing Bill_XXXX_*.pdf)
+            JSONArray importedBillNos = new JSONArray();
+            if (reconcileDrivePdfs) {
+                try {
+                    boolean pdfChanged = reconcileMissingDrivePdfs(token, merged.mergedState, importedBillNos);
+                    if (pdfChanged) {
+                        merged.localChanged = true;
+                        merged.remoteChanged = true;
+                        merged.mergedState.put("updatedAt", nowIsoUtc());
+                    }
+                } catch (Exception recErr) {
+                    Log.w(TAG, "Drive PDF reconciliation warning: " + recErr.getMessage());
+                }
+            }
 
             // 3. Apply merged state locally if changed
             if (merged.localChanged) {
@@ -281,6 +300,8 @@ public class DriveSyncEngine {
 
             out.put("success", true);
             out.put("totalBills", merged.mergedState.getJSONArray("bills").length());
+            out.put("importedCount", importedBillNos.length());
+            out.put("importedBillNos", importedBillNos);
             out.put("localChanged", merged.localChanged);
             out.put("remoteChanged", merged.remoteChanged);
             out.put("fileId", fileId);
@@ -294,6 +315,179 @@ public class DriveSyncEngine {
             } catch (Exception ignored) {}
         }
         return out;
+    }
+
+    private boolean reconcileMissingDrivePdfs(String token, JSONObject mergedState, JSONArray importedBillNosOut) throws Exception {
+        JSONArray bills = mergedState.getJSONArray("bills");
+        JSONObject deletedMap = mergedState.optJSONObject("deletedBillIds");
+        if (deletedMap == null) deletedMap = new JSONObject();
+        JSONArray customers = mergedState.optJSONArray("customers");
+        if (customers == null) {
+            customers = new JSONArray();
+            mergedState.put("customers", customers);
+        }
+
+        // Index existing bills by billNo & driveFileId
+        Map<Integer, JSONObject> byBillNo = new HashMap<>();
+        Map<String, JSONObject> byFileId = new HashMap<>();
+        for (int i = 0; i < bills.length(); i++) {
+            JSONObject b = bills.optJSONObject(i);
+            if (b == null) continue;
+            if (b.has("billNo") && !b.isNull("billNo")) byBillNo.put(b.optInt("billNo", -1), b);
+            String fid = b.optString("driveFileId", "");
+            if (!fid.isEmpty()) byFileId.put(fid, b);
+        }
+
+        // Index existing customers by lowercase name
+        Map<String, JSONObject> custByKey = new HashMap<>();
+        for (int i = 0; i < customers.length(); i++) {
+            JSONObject c = customers.optJSONObject(i);
+            if (c != null && !c.optString("name", "").trim().isEmpty()) {
+                custByKey.put(norm(c.optString("name", "")), c);
+            }
+        }
+
+        // 1. List all month folders inside MAIN_BILLS_FOLDER_ID
+        List<JSONObject> scanTargets = new ArrayList<>();
+        scanTargets.add(new JSONObject().put("id", MAIN_BILLS_FOLDER_ID).put("name", ""));
+        String fq = "'" + MAIN_BILLS_FOLDER_ID + "' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false";
+        HttpResult fRes = httpRequest("GET",
+                "https://www.googleapis.com/drive/v3/files?q=" + urlEnc(fq) + "&fields=files(id,name)&pageSize=100",
+                token, null, null);
+        if (fRes.code >= 200 && fRes.code < 300) {
+            JSONArray folders = new JSONObject(fRes.body).optJSONArray("files");
+            if (folders != null) {
+                for (int i = 0; i < folders.length(); i++) {
+                    scanTargets.add(folders.getJSONObject(i));
+                }
+            }
+        }
+
+        // 2. Collect all Bill_XXXX_*.pdf files (deduplicated by billNo, keeping newest modifiedTime)
+        Map<Integer, JSONObject> drivePdfsByBillNo = new LinkedHashMap<>();
+        for (JSONObject target : scanTargets) {
+            String tid = target.getString("id");
+            String tname = target.optString("name", "");
+            String pq = "'" + tid + "' in parents and mimeType = 'application/pdf' and trashed = false";
+            HttpResult pRes = httpRequest("GET",
+                    "https://www.googleapis.com/drive/v3/files?q=" + urlEnc(pq) + "&fields=files(id,name,webViewLink,createdTime,modifiedTime)&pageSize=200",
+                    token, null, null);
+            if (pRes.code < 200 || pRes.code >= 300) continue;
+            JSONArray files = new JSONObject(pRes.body).optJSONArray("files");
+            if (files == null) continue;
+            for (int i = 0; i < files.length(); i++) {
+                JSONObject f = files.getJSONObject(i);
+                String name = f.optString("name", "");
+                java.util.regex.Matcher m = DrivePdfReconciler.BILL_PDF_PATTERN.matcher(name);
+                if (!m.matches()) continue; // Ignore SGC_Auditor_Book_* and non-bill PDFs
+                int bno = Integer.parseInt(m.group(1));
+                f.put("billNo", bno);
+                f.put("monthFolder", tname);
+                f.put("monthFolderId", tid);
+                JSONObject prev = drivePdfsByBillNo.get(bno);
+                if (prev == null || toTimeMs(f.optString("modifiedTime", "")) > toTimeMs(prev.optString("modifiedTime", ""))) {
+                    drivePdfsByBillNo.put(bno, f);
+                }
+            }
+        }
+
+        // 3. Reconcile missing Drive PDFs into bills
+        boolean anyChanged = false;
+        List<JSONObject> addedBills = new ArrayList<>();
+
+        for (JSONObject pdf : drivePdfsByBillNo.values()) {
+            int bno = pdf.getInt("billNo");
+            String fid = pdf.getString("id");
+            String link = pdf.optString("webViewLink", "https://drive.google.com/file/d/" + fid + "/view?usp=drivesdk");
+
+            JSONObject existing = byFileId.get(fid);
+            if (existing == null) existing = byBillNo.get(bno);
+            if (existing != null) {
+                if (existing.optString("driveUrl", "").isEmpty()) { existing.put("driveUrl", link); anyChanged = true; }
+                if (existing.optString("driveFileId", "").isEmpty()) { existing.put("driveFileId", fid); anyChanged = true; }
+                if (existing.optString("monthFolder", "").isEmpty() && !pdf.optString("monthFolder", "").isEmpty()) {
+                    existing.put("monthFolder", pdf.optString("monthFolder"));
+                    anyChanged = true;
+                }
+                if (existing.optString("monthFolderId", "").isEmpty() && !pdf.optString("monthFolderId", "").isEmpty()) {
+                    existing.put("monthFolderId", pdf.optString("monthFolderId"));
+                    anyChanged = true;
+                }
+                continue;
+            }
+
+            // Respect deletion tombstones newer than the PDF's modifiedTime
+            long pdfTs = Math.max(toTimeMs(pdf.optString("modifiedTime", "")), toTimeMs(pdf.optString("createdTime", "")));
+            if (deletedMap.has("billno_" + bno) && toTimeMs(deletedMap.optString("billno_" + bno, "")) >= pdfTs) continue;
+            if (deletedMap.has("drive_" + fid) && toTimeMs(deletedMap.optString("drive_" + fid, "")) >= pdfTs) continue;
+
+            try {
+                byte[] pdfBytes = httpGetBytes("https://www.googleapis.com/drive/v3/files/" + fid + "?alt=media", token);
+                if (pdfBytes == null || pdfBytes.length < 100) continue;
+                JSONObject parsedBill = DrivePdfReconciler.parseSgcBillPdf(context, pdfBytes, pdf);
+                String pid = parsedBill.optString("id", "");
+                if (!pid.isEmpty() && deletedMap.has(pid) && toTimeMs(deletedMap.optString(pid, "")) >= pdfTs) continue;
+
+                addedBills.add(parsedBill);
+                importedBillNosOut.put(parsedBill.getInt("billNo"));
+                anyChanged = true;
+
+                // Auto-register missing customer
+                String cName = parsedBill.optString("customer", "").trim();
+                String cGst = parsedBill.optString("partyGst", "").trim();
+                if (!cName.isEmpty()) {
+                    String ck = norm(cName);
+                    if (!custByKey.containsKey(ck)) {
+                        JSONObject nc = new JSONObject();
+                        nc.put("name", cName);
+                        nc.put("gst", cGst);
+                        nc.put("phone", "");
+                        customers.put(nc);
+                        custByKey.put(ck, nc);
+                    } else if (!cGst.isEmpty() && custByKey.get(ck).optString("gst", "").isEmpty()) {
+                        custByKey.get(ck).put("gst", cGst);
+                    }
+                }
+            } catch (Exception parseErr) {
+                Log.w(TAG, "Failed parsing Drive PDF Bill #" + bno + ": " + parseErr.getMessage());
+            }
+        }
+
+        if (!addedBills.isEmpty()) {
+            List<JSONObject> all = new ArrayList<>();
+            for (int i = 0; i < bills.length(); i++) {
+                JSONObject b = bills.optJSONObject(i);
+                if (b != null) all.add(b);
+            }
+            all.addAll(addedBills);
+            Collections.sort(all, Comparator.comparingInt(o -> o.optInt("billNo", 0)));
+            JSONArray sortedArr = new JSONArray();
+            for (JSONObject b : all) sortedArr.put(b);
+            mergedState.put("bills", sortedArr);
+        }
+
+        return anyChanged;
+    }
+
+    private byte[] httpGetBytes(String urlStr, String bearerToken) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(30000);
+        conn.setRequestMethod("GET");
+        if (bearerToken != null) conn.setRequestProperty("Authorization", "Bearer " + bearerToken);
+        int code = conn.getResponseCode();
+        if (code < 200 || code >= 300) {
+            conn.disconnect();
+            throw new RuntimeException("PDF download HTTP " + code);
+        }
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (InputStream is = conn.getInputStream()) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = is.read(buf)) != -1) baos.write(buf, 0, n);
+        }
+        conn.disconnect();
+        return baos.toByteArray();
     }
 
     private JSONObject buildLocalStateSnapshot() throws Exception {
